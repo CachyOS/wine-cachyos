@@ -1248,6 +1248,8 @@ int WINAPI bind( SOCKET s, const struct sockaddr *addr, int len )
 
     if (addr->sa_family == AF_UNIX && *addr->sa_data)
     {
+        /* The corresponding unix path is appended to a buffer with
+         * the structure sockaddr_un and can have a length of <= PATH_MAX */
         struct sockaddr_un sun = { 0 };
         WCHAR *sun_pathW;
         memcpy(&sun, addr, len);
