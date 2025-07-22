@@ -5053,6 +5053,13 @@ PEPROCESS WINAPI IoThreadToProcess(PETHREAD thread)
     return thread->kthread.process;
 }
 
+
+BOOL WINAPI VslGetSecurePciEnabled(void)
+{
+    FIXME("stub!\n");
+    return TRUE;
+}
+
 /*****************************************************
  *           DllMain
  */
