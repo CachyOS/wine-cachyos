@@ -555,7 +555,8 @@ static void add_xkb_layout(const char *xkb_layout, struct xkb_keymap *xkb_keymap
         if (!xkb_keymap_key_get_syms_by_level(xkb_keymap, keyc, xkb_group, 0, &keysym)) continue;
         len = xkb_keysym_get_name(*keysym, name, sizeof(name));
 
-        if (!(scan & 0xff) || !len) continue;
+        /* we cannot differentiate between 0x1zz and 0x2zz in GetKeyNamesText */
+        if (!(scan & 0xff) || !len || scan > 0x200) continue;
         if (!(scan & 0x300)) entry = names_entry++;
         else entry = names_ext_entry++;
 
