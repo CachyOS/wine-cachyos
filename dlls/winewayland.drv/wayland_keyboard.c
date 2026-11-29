@@ -553,6 +553,10 @@ static void add_xkb_layout(const char *xkb_layout, struct xkb_keymap *xkb_keymap
         char name[256];
 
         if (!xkb_keymap_key_get_syms_by_level(xkb_keymap, keyc, xkb_group, 0, &keysym)) continue;
+        /* kbdus_tables defines names only for keys that aren't graphic.
+         * Therefore, we can fall back to vk_to_wchars8 for these keys. */
+        len = (scan & 0x300) ? 0 : xkb_keysym_to_utf8(*keysym, name, sizeof(name)) - 1;
+        if (len == 1 && isgraph(*name)) continue;
         len = xkb_keysym_get_name(*keysym, name, sizeof(name));
 
         /* we cannot differentiate between 0x1zz and 0x2zz in GetKeyNamesText */
