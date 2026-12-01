@@ -1113,7 +1113,14 @@ NTSTATUS signal_set_full_context( CONTEXT *context )
     NTSTATUS status = NtSetContextThread( GetCurrentThread(), context );
 
     if (!status && (context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER)
-        get_syscall_frame()->restore_flags |= CONTEXT_INTEGER;
+    {
+        struct syscall_frame *frame = get_syscall_frame();
+
+        frame->restore_flags |= CONTEXT_INTEGER;
+        /* NtSetContextThread put Rip in the r10 slot for the instrumentation
+         * return path, but that path is not taken with CONTEXT_INTEGER. */
+        frame->r10 = context->R10;
+    }
     return status;
 }
 
@@ -2110,10 +2117,8 @@ static void handle_syscall_opcode( ucontext_t *sigcontext )
     frame->rcx = RIP_sig(sigcontext);
     frame->eflags = EFL_sig(sigcontext);
     frame->restore_flags = 0;
-    if (instrumentation_callback) {
-        frame->r10 = frame->rip;
-        frame->restore_flags |= RESTORE_FLAGS_INSTRUMENTATION;
-    }
+    /* frame->r10 is set from the adjusted frame->rip in the dispatcher prolog. */
+    if (instrumentation_callback) frame->restore_flags |= RESTORE_FLAGS_INSTRUMENTATION;
     RCX_sig(sigcontext) = (ULONG_PTR)frame;
     R11_sig(sigcontext) = frame->eflags;
     if (EFL_sig(sigcontext) & 0x100)
@@ -3413,11 +3418,6 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher_instrumentation,
                    "popq 0x80(%rcx)\n\t"
                    __ASM_CFI(".cfi_adjust_cfa_offset -8\n\t")
                    "movl $0x10000,0xb4(%rcx)\n\t"    /* frame->restore_flags <- RESTORE_FLAGS_INSTRUMENTATION */
-                   /* Save %rip, into the r10 save slot, which will be
-                    * used in the instrumentation return path.
-                    */
-                   "pushq 0x70(%rcx)\n\t"          /* frame->rip */
-                   "popq 0x40(%rcx)\n\t"           /* frame->r10 */
                    "jmp " __ASM_LOCAL_LABEL("__wine_syscall_dispatcher_prolog_end") )
 
 __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
@@ -3458,7 +3458,14 @@ __ASM_GLOBAL_FUNC( __wine_syscall_dispatcher,
                    /* Legends of Runeterra hooks the first system call return instruction, and
                     * depends on us returning to it. Adjust the return address accordingly. */
                    "subq $0xb,0x70(%rcx)\n\t"
-                   "cmpb $0,0x7ffe0285\n\t"        /* user_shared_data->ProcessorFeatures[PF_XSAVE_ENABLED] */
+                   /* Save the adjusted %rip into the r10 save slot, which is used
+                    * in the instrumentation return path. Doing it after the adjustment
+                    * covers both the instrumentation stub and handle_syscall_opcode(). */
+                   "testl $0x10000,0xb4(%rcx)\n\t" /* RESTORE_FLAGS_INSTRUMENTATION */
+                   "jz 1f\n\t"
+                   "pushq 0x70(%rcx)\n\t"          /* frame->rip */
+                   "popq 0x40(%rcx)\n"              /* frame->r10 */
+                   "1:\tcmpb $0,0x7ffe0285\n\t"   /* user_shared_data->ProcessorFeatures[PF_XSAVE_ENABLED] */
                    "jz 2f\n\t"
                    "movl 0x7ffe03d8,%eax\n\t"      /* user_shared_data->XState.EnabledFeatures */
                    "xorl %edx,%edx\n\t"
