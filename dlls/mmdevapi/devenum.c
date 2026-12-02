@@ -1839,6 +1839,37 @@ done:
     free(changes);
 }
 
+static void notify_default_changes(UINT32 flows)
+{
+    static const ERole roles[] = {eConsole, eCommunications};
+    IMMDevice *device;
+    unsigned int i;
+    EDataFlow flow;
+    WCHAR *id;
+
+    for (flow = eRender; flow <= eCapture; flow++)
+    {
+        if (!(flows & (1u << flow)))
+            continue;
+        for (i = 0; i < ARRAY_SIZE(roles); i++)
+        {
+            if (FAILED(MMDevEnum_GetDefaultAudioEndpoint(&enumerator.IMMDeviceEnumerator_iface,
+                                                         flow, roles[i], &device)))
+                continue;
+            if (SUCCEEDED(IMMDevice_GetId(device, &id)))
+            {
+                TRACE("%s role %u default %s\n", flow == eRender ? "render" : "capture",
+                      roles[i], debugstr_w(id));
+                EnterCriticalSection(&g_notif_lock);
+                notify_clients(flow, roles[i], id);
+                LeaveCriticalSection(&g_notif_lock);
+                CoTaskMemFree(id);
+            }
+            IMMDevice_Release(device);
+        }
+    }
+}
+
 static UINT64 update_generation;
 
 static DWORD WINAPI device_update_proc(void *module)
@@ -1866,6 +1897,7 @@ static DWORD WINAPI device_update_proc(void *module)
         {
             update_generation = params.generation;
             refresh_driver_devices();
+            notify_default_changes(params.default_changed);
         }
     }
 
