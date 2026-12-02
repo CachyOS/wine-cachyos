@@ -2360,8 +2360,20 @@ static void watch_wait_until(UINT64 ns)
     pthread_cond_timedwait(&watch_cond, &watch_mutex, &ts);
 }
 
+/* A default cleared and set back to the same node is not a change, as on Windows. */
+static void update_reported_default(EDataFlow flow, const char *name, UINT32 *changed)
+{
+    static char reported[2][256];
+
+    if (!name[0])
+        return;
+    if (reported[flow][0] && strcmp(reported[flow], name))
+        *changed |= 1u << flow;
+    lstrcpynA(reported[flow], name, sizeof(reported[flow]));
+}
+
 /* Probe first, swap after: readers never see an empty list. */
-static BOOL refresh_device_cache(void)
+static BOOL refresh_device_cache(UINT32 *default_changed)
 {
     struct probe p;
 
@@ -2379,9 +2391,11 @@ static BOOL refresh_device_cache(void)
     list_init(&g_capture_devices);
     g_default_sink[0] = g_default_source[0] = '\0';
     build_device_cache(&p);
-    TRACE("refreshed: %u sinks default=%s, %u sources default=%s\n",
+    update_reported_default(eRender, g_default_sink, default_changed);
+    update_reported_default(eCapture, g_default_source, default_changed);
+    TRACE("refreshed: %u sinks default=%s, %u sources default=%s, default changed %#x\n",
           list_count(&g_render_devices), debugstr_a(g_default_sink),
-          list_count(&g_capture_devices), debugstr_a(g_default_source));
+          list_count(&g_capture_devices), debugstr_a(g_default_source), *default_changed);
     pthread_mutex_unlock(&device_lists_mutex);
     free_probe(&p);
     return TRUE;
@@ -2393,6 +2407,7 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
     UINT64 gen, now, first, last, deadline;
 
     params->quit = FALSE;
+    params->default_changed = 0;
     if (!params->timeout_ms)
     {
         params->generation = __atomic_load_n(&watch_generation, __ATOMIC_ACQUIRE);
@@ -2442,7 +2457,7 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
 
     TRACE("endpoint change, generation %s -> %s\n",
           wine_dbgstr_longlong(params->generation), wine_dbgstr_longlong(gen));
-    if (!refresh_device_cache())
+    if (!refresh_device_cache(&params->default_changed))
     {
         params->result = AUDCLNT_E_SERVICE_NOT_RUNNING;
         return STATUS_SUCCESS;
