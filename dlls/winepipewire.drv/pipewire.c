@@ -4156,7 +4156,7 @@ static NTSTATUS pipewire_start(void *args)
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = S_OK;
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
         return STATUS_SUCCESS;
     }
 
@@ -4513,6 +4513,13 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
     BYTE *buffer;
 
     pw_thread_loop_lock(pw_loop_global);
+    if (!stream_valid(stream))
+    {
+        stream->locked = 0;
+        pw_thread_loop_unlock(pw_loop_global);
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        return STATUS_SUCCESS;
+    }
     if (!stream->locked || !params->written_frames)
     {
         stream->locked = 0;
@@ -4629,6 +4636,13 @@ static NTSTATUS pipewire_release_capture_buffer(void *args)
     struct pipewire_stream *stream = handle_get_stream(params->stream);
 
     pw_thread_loop_lock(pw_loop_global);
+    if (!stream_valid(stream))
+    {
+        stream->locked = 0;
+        pw_thread_loop_unlock(pw_loop_global);
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        return STATUS_SUCCESS;
+    }
     if (!stream->locked && params->done)
     {
         pw_thread_loop_unlock(pw_loop_global);
