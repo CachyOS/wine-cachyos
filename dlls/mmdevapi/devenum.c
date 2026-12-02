@@ -1843,6 +1843,7 @@ static void notify_default_changes(UINT32 flows)
 {
     static const ERole roles[] = {eConsole, eCommunications};
     IMMDevice *device;
+    MMDevice *def;
     unsigned int i;
     EDataFlow flow;
     WCHAR *id;
@@ -1851,6 +1852,8 @@ static void notify_default_changes(UINT32 flows)
     {
         if (!(flows & (1u << flow)))
             continue;
+        if ((def = flow == eRender ? MMDevice_def_play : MMDevice_def_rec))
+            set_format(def);
         for (i = 0; i < ARRAY_SIZE(roles); i++)
         {
             if (FAILED(MMDevEnum_GetDefaultAudioEndpoint(&enumerator.IMMDeviceEnumerator_iface,
