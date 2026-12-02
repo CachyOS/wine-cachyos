@@ -324,10 +324,18 @@ struct aux_message_params
 struct wait_endpoint_change_params
 {
     UINT64 generation;
+    UINT64 disconnect_generation; /* in: last seen; out: current */
     UINT32 timeout_ms;
     BOOL quit;
     HRESULT result;
     UINT32 default_changed; /* (1 << EDataFlow) per flow whose default changed */
+};
+
+struct get_disconnect_reason_params
+{
+    stream_handle stream;
+    HRESULT result; /* S_OK: disconnected for reason; S_FALSE: still connected */
+    UINT32 reason;  /* AudioSessionDisconnectReason */
 };
 
 enum unix_funcs
@@ -370,5 +378,6 @@ enum unix_funcs
     midi_notify_wait,
     aux_message,
     wait_endpoint_change,
+    get_disconnect_reason,
     funcs_count
 };
