@@ -153,7 +153,7 @@ static HRESULT FAudio_FillAudioClientBuffer(
 static DWORD WINAPI FAudio_AudioClientThread(void *user)
 {
 	struct FAudioAudioClientThreadArgs *args = user;
-	IAudioRenderClient *render_client;
+	IAudioRenderClient *render_client = NULL;
 	HRESULT hr = S_OK;
 	UINT frames, padding = 0;
 
@@ -164,35 +164,45 @@ static DWORD WINAPI FAudio_AudioClientThread(void *user)
 		&IID_IAudioRenderClient,
 		(void **)&render_client
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioRenderClient service!");
-
-	hr = IAudioClient_GetBufferSize(args->client, &frames);
-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient buffer size!");
-
-	hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
-	FAudio_assert(!FAILED(hr) && "Failed to initialize IAudioClient buffer!");
-
-	hr = IAudioClient_Start(args->client);
-	FAudio_assert(!FAILED(hr) && "Failed to start IAudioClient!");
-
-	while (WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0)
+	if (SUCCEEDED(hr))
 	{
-		hr = IAudioClient_GetCurrentPadding(args->client, &padding);
-		if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
-		{
-			/* Device was removed, just exit */
-			break;
-		}
-		FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient current padding!");
-
-		hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
-		FAudio_assert(!FAILED(hr) && "Failed to fill IAudioClient buffer!");
+		hr = IAudioClient_GetBufferSize(args->client, &frames);
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = IAudioClient_Start(args->client);
 	}
 
-	hr = IAudioClient_Stop(args->client);
-	FAudio_assert(!FAILED(hr) && "Failed to stop IAudioClient!");
+	while (	SUCCEEDED(hr) &&
+		WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0	)
+	{
+		hr = IAudioClient_GetCurrentPadding(args->client, &padding);
+		if (SUCCEEDED(hr))
+		{
+			hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
+		}
+	}
 
-	IAudioRenderClient_Release(render_client);
+	if (FAILED(hr))
+	{
+		if (	hr == AUDCLNT_E_DEVICE_INVALIDATED ||
+			hr == AUDCLNT_E_SERVICE_NOT_RUNNING	)
+		{
+			hr = FAUDIO_E_DEVICE_INVALIDATED;
+		}
+		FAudio_INTERNAL_OnCriticalError(args->audio, hr);
+	}
+
+	IAudioClient_Stop(args->client);
+
+	if (render_client != NULL)
+	{
+		IAudioRenderClient_Release(render_client);
+	}
 	FAudio_free(args);
 	return 0;
 }
