@@ -327,6 +327,7 @@ struct wait_endpoint_change_params
     UINT32 timeout_ms;
     BOOL quit;
     HRESULT result;
+    UINT32 default_changed; /* (1 << EDataFlow) per flow whose default changed */
 };
 
 enum unix_funcs
