@@ -1878,6 +1878,7 @@ static UINT64 update_generation;
 static DWORD WINAPI device_update_proc(void *module)
 {
     struct wait_endpoint_change_params params;
+    UINT64 disconnect_generation = 0;
 
     SetThreadDescription(GetCurrentThread(), L"wine_mmdevapi_hotplug");
 
@@ -1885,10 +1886,12 @@ static DWORD WINAPI device_update_proc(void *module)
     {
         memset(&params, 0, sizeof(params));
         params.generation = update_generation;
+        params.disconnect_generation = disconnect_generation;
         params.timeout_ms = INFINITE;
         params.result = E_NOTIMPL;
         if (__wine_unix_call(drvs.module_unixlib, wait_endpoint_change, &params) || params.quit)
             break;
+        disconnect_generation = params.disconnect_generation;
         if (params.result == AUDCLNT_E_SERVICE_NOT_RUNNING)
         {
             Sleep(1000);
