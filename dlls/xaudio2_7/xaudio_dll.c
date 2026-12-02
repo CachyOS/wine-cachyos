@@ -1748,6 +1748,7 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
 {
     IXAudio2Impl *This = impl_from_IXAudio2(iface);
     FAudioEffectChain *chain;
+    HRESULT hr;
 
     TRACE("(%p)->(%p, %u, %u, 0x%x, %p)\n", This,
             ppMasteringVoice, inputChannels, inputSampleRate, flags, pEffectChain);
@@ -1777,15 +1778,25 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
 #if XAUDIO2_VER >= 8
     TRACE("device id %s, category %#x\n", debugstr_w(deviceId), streamCategory);
 
-    FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
+    hr = FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
             inputSampleRate, flags, NULL /* TODO: (uint16_t*)deviceId */,
             This->mst.effect_chain, (FAudioStreamCategory)streamCategory);
 #else
     TRACE("device index %u\n", index);
 
-    FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
+    hr = FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
             inputSampleRate, flags, index, This->mst.effect_chain);
 #endif
+
+    if (FAILED(hr))
+    {
+        WARN("Failed to create the mastering voice: %#lx\n", hr);
+        free_effect_chain(This->mst.effect_chain);
+        This->mst.effect_chain = NULL;
+        *ppMasteringVoice = NULL;
+        LeaveCriticalSection(&This->mst.lock);
+        return hr == FAUDIO_E_DEVICE_INVALIDATED ? XAUDIO2_E_DEVICE_INVALIDATED : hr;
+    }
 
     This->mst.in_use = TRUE;
 
