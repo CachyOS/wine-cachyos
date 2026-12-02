@@ -1076,7 +1076,7 @@ static HRESULT pipewire_connect(const WCHAR *appname)
     if (!(pw_core_global = pw_context_connect(pw_ctx, props, 0)))
     {
         WARN("pw_context_connect failed\n");
-        return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+        return AUDCLNT_E_SERVICE_NOT_RUNNING;
     }
     pw_core_add_listener(pw_core_global, &core_listener, &core_events, NULL);
     core_listener_added = TRUE;
@@ -3776,6 +3776,9 @@ static NTSTATUS pipewire_create_stream(void *args)
     }
 
 exit:
+    /* A daemon that is shutting down still accepts the connection. */
+    if (hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED && core_dead)
+        hr = AUDCLNT_E_SERVICE_NOT_RUNNING;
     if (FAILED(params->result = hr))
     {
         if (stream->pw)
