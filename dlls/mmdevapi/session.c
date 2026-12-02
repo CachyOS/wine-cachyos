@@ -53,6 +53,7 @@ static struct list sessions = LIST_INIT(sessions);
 struct session_notification {
     struct list entry;
     IAudioSessionEvents *events;
+    BOOL disconnect_sent;
 };
 
 static inline struct audio_session_wrapper *impl_from_IAudioSessionControl2(IAudioSessionControl2 *iface)
@@ -272,6 +273,8 @@ static HRESULT WINAPI control_RegisterAudioSessionNotification(IAudioSessionCont
     sessions_lock();
     list_add_tail(&This->session->notifications, &notification->entry);
     sessions_unlock();
+
+    start_device_update_thread();
 
     return S_OK;
 }
@@ -825,4 +828,69 @@ HRESULT get_audio_sessions(IMMDevice *device, GUID **ret, int *ret_count)
             (*ret)[(*ret_count)++] = session->guid;
     }
     return S_OK;
+}
+
+struct disconnect_call {
+    IAudioSessionEvents *events;
+    AudioSessionDisconnectReason reason;
+};
+
+/* Device update thread.  Each registration is told once, with no lock held, so
+ * the callback may release the client or query the session. */
+void notify_session_disconnects(void)
+{
+    struct disconnect_call *calls = NULL, *grown;
+    struct get_disconnect_reason_params params;
+    struct session_notification *notification;
+    unsigned int count = 0, capacity = 0, i;
+    AudioSessionDisconnectReason reason;
+    struct audio_session *session;
+    struct audio_client *client;
+    BOOL found;
+
+    sessions_lock();
+    LIST_FOR_EACH_ENTRY(session, &sessions, struct audio_session, entry) {
+        found = FALSE;
+        LIST_FOR_EACH_ENTRY(client, &session->clients, struct audio_client, entry) {
+            if (client->disconnected)
+                continue;
+            params.stream = client->stream;
+            params.result = E_NOTIMPL;
+            wine_unix_call(get_disconnect_reason, &params);
+            if (params.result != S_OK)
+                continue;
+            client->disconnected = TRUE;
+            if (!found)
+                reason = params.reason;
+            found = TRUE;
+        }
+        if (!found)
+            continue;
+
+        LIST_FOR_EACH_ENTRY(notification, &session->notifications,
+                            struct session_notification, entry) {
+            if (notification->disconnect_sent)
+                continue;
+            if (count == capacity) {
+                unsigned int size = max(capacity * 2, 4);
+
+                if (!(grown = realloc(calls, size * sizeof(*calls))))
+                    break;
+                calls = grown;
+                capacity = size;
+            }
+            notification->disconnect_sent = TRUE;
+            IAudioSessionEvents_AddRef(notification->events);
+            calls[count].events = notification->events;
+            calls[count++].reason = reason;
+        }
+    }
+    sessions_unlock();
+
+    for (i = 0; i < count; i++) {
+        TRACE("%p: OnSessionDisconnected(%u)\n", calls[i].events, calls[i].reason);
+        IAudioSessionEvents_OnSessionDisconnected(calls[i].events, calls[i].reason);
+        IAudioSessionEvents_Release(calls[i].events);
+    }
+    free(calls);
 }
