@@ -30,6 +30,7 @@
 struct audio_session {
     GUID guid;
     struct list clients;
+    struct list notifications; /* struct session_notification, sessions_lock */
 
     IMMDevice *device;
 
