@@ -75,7 +75,6 @@ static const IMMDeviceCollectionVtbl MMDevColVtbl;
 static const IMMDeviceVtbl MMDeviceVtbl;
 static const IPropertyStoreVtbl MMDevPropVtbl;
 static const IMMEndpointVtbl MMEndpointVtbl;
-static void start_device_update_thread(void);
 
 static MMDevEnumImpl enumerator;
 static struct list device_list = LIST_INIT(device_list);
@@ -1891,7 +1890,11 @@ static DWORD WINAPI device_update_proc(void *module)
         params.result = E_NOTIMPL;
         if (__wine_unix_call(drvs.module_unixlib, wait_endpoint_change, &params) || params.quit)
             break;
-        disconnect_generation = params.disconnect_generation;
+        if (params.disconnect_generation != disconnect_generation)
+        {
+            disconnect_generation = params.disconnect_generation;
+            notify_session_disconnects();
+        }
         if (params.result == AUDCLNT_E_SERVICE_NOT_RUNNING)
         {
             Sleep(1000);
@@ -1939,7 +1942,7 @@ static BOOL WINAPI start_device_update_once(INIT_ONCE *once, void *param, void *
     return TRUE;
 }
 
-static void start_device_update_thread(void)
+void start_device_update_thread(void)
 {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 
