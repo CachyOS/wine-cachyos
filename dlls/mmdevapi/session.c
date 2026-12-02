@@ -50,6 +50,11 @@ extern void set_stream_volumes(struct audio_client *This);
 
 static struct list sessions = LIST_INIT(sessions);
 
+struct session_notification {
+    struct list entry;
+    IAudioSessionEvents *events;
+};
+
 static inline struct audio_session_wrapper *impl_from_IAudioSessionControl2(IAudioSessionControl2 *iface)
 {
     return CONTAINING_RECORD(iface, struct audio_session_wrapper, IAudioSessionControl2_iface);
@@ -252,7 +257,22 @@ static HRESULT WINAPI control_RegisterAudioSessionNotification(IAudioSessionCont
                                                            IAudioSessionEvents *events)
 {
     struct audio_session_wrapper *This = impl_from_IAudioSessionControl2(iface);
-    FIXME("(%p)->(%p) - stub\n", This, events);
+    struct session_notification *notification;
+
+    TRACE("(%p)->(%p)\n", This, events);
+
+    if (!events)
+        return E_POINTER;
+
+    if (!(notification = calloc(1, sizeof(*notification))))
+        return E_OUTOFMEMORY;
+    IAudioSessionEvents_AddRef(events);
+    notification->events = events;
+
+    sessions_lock();
+    list_add_tail(&This->session->notifications, &notification->entry);
+    sessions_unlock();
+
     return S_OK;
 }
 
@@ -260,8 +280,27 @@ static HRESULT WINAPI control_UnregisterAudioSessionNotification(IAudioSessionCo
                                                              IAudioSessionEvents *events)
 {
     struct audio_session_wrapper *This = impl_from_IAudioSessionControl2(iface);
-    FIXME("(%p)->(%p) - stub\n", This, events);
-    return S_OK;
+    struct session_notification *notification;
+
+    TRACE("(%p)->(%p)\n", This, events);
+
+    if (!events)
+        return E_POINTER;
+
+    sessions_lock();
+    LIST_FOR_EACH_ENTRY(notification, &This->session->notifications,
+                        struct session_notification, entry) {
+        if (notification->events == events) {
+            list_remove(&notification->entry);
+            sessions_unlock();
+            IAudioSessionEvents_Release(events);
+            free(notification);
+            return S_OK;
+        }
+    }
+    sessions_unlock();
+
+    return E_NOTFOUND;
 }
 
 static HRESULT WINAPI control_GetSessionIdentifier(IAudioSessionControl2 *iface, WCHAR **id)
@@ -683,6 +722,7 @@ static struct audio_session *session_create(const GUID *guid, IMMDevice *device,
     ret->device = device;
 
     list_init(&ret->clients);
+    list_init(&ret->notifications);
 
     list_add_head(&sessions, &ret->entry);
 
