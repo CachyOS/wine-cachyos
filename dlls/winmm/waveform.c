@@ -98,6 +98,7 @@ typedef struct _WINMM_Device {
     WAVEHDR *first, *last, *playing, *loop_start;
 
     BOOL stopped;
+    BOOL invalidated;
     DWORD loop_counter;
     UINT32 bytes_per_frame, samples_per_sec, ofs_bytes, played_frames;
     UINT32 remainder_frames; /* header chunk frames already played when a device switch occurred */
@@ -257,6 +258,11 @@ static inline void WINMM_DecomposeHWAVE(HWAVE hwave, UINT *mmdevice_index,
     *mmdevice_index = (l >> 8) & 0x3F;
     *is_out = (l >> 14) & 0x1;
     *junk = l >> 15;
+}
+
+static inline BOOL WINMM_IsStreamLost(HRESULT hr)
+{
+    return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING;
 }
 
 static void WINMM_InitDevice(WINMM_Device *device)
@@ -1201,6 +1207,7 @@ static LRESULT WINMM_OpenDevice(WINMM_Device *device, WINMM_OpenInfo *info,
     }
 
     device->stopped = TRUE;
+    device->invalidated = FALSE;
     device->last_clock_pos = 0;
 
     device->cb_info.flags = HIWORD(info->flags & CALLBACK_TYPEMASK);
@@ -1639,7 +1646,7 @@ static void WOD_PushData(WINMM_Device *device)
 
     EnterCriticalSection(&device->lock);
 
-    if(!device->device)
+    if(!device->device || device->invalidated)
         goto exit;
 
     if(!device->first){
@@ -1655,12 +1662,14 @@ static void WOD_PushData(WINMM_Device *device)
     hr = IAudioClient_GetBufferSize(device->client, &bufsize);
     if(FAILED(hr)){
         WARN("GetBufferSize failed: %08lx\n", hr);
+        device->invalidated = WINMM_IsStreamLost(hr);
         goto exit;
     }
 
     hr = IAudioClient_GetCurrentPadding(device->client, &pad);
     if(FAILED(hr)){
         WARN("GetCurrentPadding failed: %08lx\n", hr);
+        device->invalidated = WINMM_IsStreamLost(hr);
         goto exit;
     }
 
@@ -1874,7 +1883,7 @@ static void WID_PullData(WINMM_Device *device)
 
     EnterCriticalSection(&device->lock);
 
-    if(!device->device || !device->first)
+    if(!device->device || device->invalidated || !device->first)
         goto exit;
 
     first = device->first;
@@ -1892,9 +1901,10 @@ static void WID_PullData(WINMM_Device *device)
         hr = IAudioCaptureClient_GetBuffer(device->capture, &data, &packet_len,
                 &flags, NULL, NULL);
         if(hr != S_OK){
-            if(FAILED(hr))
+            if(FAILED(hr)){
                 WARN("GetBuffer failed: %08lx\n", hr);
-            else /* AUDCLNT_S_BUFFER_EMPTY success code */
+                device->invalidated = WINMM_IsStreamLost(hr);
+            }else /* AUDCLNT_S_BUFFER_EMPTY success code */
                 IAudioCaptureClient_ReleaseBuffer(device->capture, 0);
             goto exit;
         }
@@ -1999,7 +2009,7 @@ static LRESULT WINMM_Reset(HWAVE hwave)
         return MMSYSERR_INVALHANDLE;
 
     hr = IAudioClient_Stop(device->client);
-    if(FAILED(hr)){
+    if(FAILED(hr) && !WINMM_IsStreamLost(hr)){
         LeaveCriticalSection(&device->lock);
         WARN("Stop failed: %08lx\n", hr);
         return MMSYSERR_ERROR;
@@ -2846,7 +2856,9 @@ UINT WINAPI waveOutUnprepareHeader(HWAVEOUT hWaveOut,
 UINT WINAPI waveOutWrite(HWAVEOUT hWaveOut, WAVEHDR *header, UINT uSize)
 {
     WINMM_Device *device;
+    UINT32 pad;
     MMRESULT mr;
+    HRESULT hr;
 
     TRACE("(%p, %p, %u)\n", hWaveOut, header, uSize);
 
@@ -2863,6 +2875,16 @@ UINT WINAPI waveOutWrite(HWAVEOUT hWaveOut, WAVEHDR *header, UINT uSize)
     if(header->dwFlags & WHDR_INQUEUE){
         LeaveCriticalSection(&device->lock);
         return WAVERR_STILLPLAYING;
+    }
+
+    /* Nothing polls a stopped stream. Like Windows, the device and the mapper stay failed. */
+    if(device->stopped && !device->invalidated){
+        hr = IAudioClient_GetCurrentPadding(device->client, &pad);
+        device->invalidated = WINMM_IsStreamLost(hr);
+    }
+    if(device->invalidated){
+        LeaveCriticalSection(&device->lock);
+        return MMSYSERR_NODRIVER;
     }
 
     TRACE("dwBufferLength: %lu\n", header->dwBufferLength);
@@ -3524,6 +3546,11 @@ UINT WINAPI waveInAddBuffer(HWAVEIN hWaveIn, WAVEHDR *header, UINT uSize)
 
     if(!WINMM_ValidateAndLock(device))
         return MMSYSERR_INVALHANDLE;
+
+    if(device->invalidated){
+        LeaveCriticalSection(&device->lock);
+        return MMSYSERR_NODRIVER;
+    }
 
     if(!device->first)
         device->first = device->last = header;
