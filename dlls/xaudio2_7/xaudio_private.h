@@ -101,6 +101,8 @@ typedef struct _IXAudio2Impl {
 
     UINT32 ncbs;
     IXAudio2EngineCallback **cbs;
+
+    HRESULT device_lost_error;
 } IXAudio2Impl;
 
 /* xaudio_dll.c */
