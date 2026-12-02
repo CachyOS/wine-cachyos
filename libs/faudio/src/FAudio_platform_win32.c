@@ -404,7 +404,10 @@ void FAudio_PlatformInit(
 	FAudio_assert(!!data->stopEvent && "Failed to create FAudio thread stop event!");
 
 	hr = FAudio_OpenDevice(deviceIndex, &device);
-	FAudio_assert(!FAILED(hr) && "Failed to get audio device!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	hr = IMMDevice_Activate(
 		device,
@@ -413,8 +416,11 @@ void FAudio_PlatformInit(
 		NULL,
 		(void **)&data->client
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to create audio client!");
 	IMMDevice_Release(device);
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
 	else duration = 100000;
@@ -428,10 +434,16 @@ void FAudio_PlatformInit(
 		&args->format.Format,
 		&GUID_NULL
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
-	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	mixFormat->Format.wFormatTag = args->format.Format.wFormatTag;
 	mixFormat->Format.nChannels = args->format.Format.nChannels;
@@ -469,6 +481,18 @@ void FAudio_PlatformInit(
 	*updateSize = args->updateSize;
 	*platformDevice = data;
 	return;
+
+fail:
+	/* The caller fails the mastering voice without a platform device */
+	if (data->client != NULL)
+	{
+		IAudioClient_Release(data->client);
+	}
+	CloseHandle(data->stopEvent);
+	CloseHandle(audioEvent);
+	FAudio_free(data);
+	FAudio_free(args);
+	FAudio_PlatformRelease();
 }
 
 void FAudio_PlatformQuit(void* platformDevice)
