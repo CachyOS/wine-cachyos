@@ -75,6 +75,7 @@
 #include "mmdeviceapi.h"
 #include "initguid.h"
 #include "audioclient.h"
+#include "audiopolicy.h"
 #include "devpkey.h"
 DEFINE_GUID(GUID_NULL,0,0,0,0,0,0,0,0,0,0,0);
 
@@ -167,6 +168,7 @@ struct pipewire_stream
     UINT32 rate_connected; /* negotiated stream rate; SPA_PROP_rate is absolute vs this */
     char last_error[128]; /* set on ERROR callback; emitted once from Wine path */
     BOOL pending_error;
+    UINT32 disconnect;    /* atomic, set once: 1 + AudioSessionDisconnectReason */
 
     DWORD flags;
     AUDIO_STREAM_CATEGORY category;
@@ -943,13 +945,35 @@ static NTSTATUS pipewire_process_detach(void *args)
     return STATUS_SUCCESS;
 }
 
+/* PipeWire loop thread or loop lock held: atomics only. */
+static void stream_mark_disconnected(struct pipewire_stream *stream,
+                                     AudioSessionDisconnectReason reason)
+{
+    UINT32 none = 0;
+
+    __atomic_compare_exchange_n(&stream->disconnect, &none, reason + 1, FALSE,
+                                __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+}
+
+/* PipeWire loop thread or loop lock held. */
+static void streams_mark_disconnected(AudioSessionDisconnectReason reason)
+{
+    struct pipewire_stream *stream;
+
+    LIST_FOR_EACH_ENTRY(stream, &g_streams, struct pipewire_stream, entry)
+        stream_mark_disconnected(stream, reason);
+}
+
 static void on_core_error(void *data, uint32_t id, int seq, int res, const char *message)
 {
     /* Runs on the PipeWire loop thread: pw API only, no ntdll/Wine calls. */
     if (id == PW_ID_CORE)
     {
         if (res == -EPIPE)
+        {
             core_dead = TRUE;
+            streams_mark_disconnected(DisconnectReasonServerShutdown);
+        }
         else
             core_error = TRUE;
         core_last_res = res;
@@ -1038,6 +1062,7 @@ static HRESULT pipewire_connect(const WCHAR *appname)
             }
             LIST_FOR_EACH_ENTRY(stream, &g_streams, struct pipewire_stream, entry)
             {
+                stream_mark_disconnected(stream, DisconnectReasonServerShutdown);
                 if (!stream->pw)
                     continue;
                 spa_hook_remove(&stream->stream_listener);
@@ -1273,6 +1298,9 @@ static void on_watch_core_error(void *data, uint32_t id, int seq, int res, const
 {
     if (id != PW_ID_CORE)
         return;
+    /* The daemon is gone: the stream core may report it later in this loop pass. */
+    if (res == -EPIPE)
+        streams_mark_disconnected(DisconnectReasonServerShutdown);
     __atomic_store_n(&watch_dead, TRUE, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&watch_cond);
 }
@@ -3052,6 +3080,11 @@ static void on_stream_state_changed(void *data, enum pw_stream_state old,
         copy_cstr(stream->last_error, sizeof(stream->last_error), error);
         stream->pending_error = TRUE;
     }
+    /* A failed connect is create_stream's error, not a disconnect. */
+    if ((state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) &&
+        (old == PW_STREAM_STATE_PAUSED || old == PW_STREAM_STATE_STREAMING))
+        stream_mark_disconnected(stream, core_dead ? DisconnectReasonServerShutdown
+                                                   : DisconnectReasonDeviceRemoval);
     if (pw_loop_global)
         pw_thread_loop_signal(pw_loop_global, false);
 }
@@ -3216,7 +3249,7 @@ static BOOL stream_valid(struct pipewire_stream *stream)
              debugstr_a(stream->last_error[0] ? stream->last_error : NULL));
         stream->pending_error = FALSE;
     }
-    if (!stream->pw)
+    if (!stream->pw || __atomic_load_n(&stream->disconnect, __ATOMIC_ACQUIRE))
         return FALSE;
     st = pw_stream_get_state(stream->pw, NULL);
     return st == PW_STREAM_STATE_PAUSED || st == PW_STREAM_STATE_STREAMING;
