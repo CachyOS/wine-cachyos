@@ -4209,10 +4209,11 @@ static NTSTATUS pipewire_stop(void *args)
 
     TRACE("stream %p.\n", stream);
     pw_thread_loop_lock(pw_loop_global);
+    /* Windows treats a disconnected stream as stopped: Stop returns S_FALSE, Reset S_OK. */
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        params->result = S_FALSE;
         return STATUS_SUCCESS;
     }
 
@@ -4312,7 +4313,7 @@ static NTSTATUS pipewire_reset(void *args)
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        params->result = S_OK;
         return STATUS_SUCCESS;
     }
 
