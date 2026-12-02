@@ -99,6 +99,7 @@ typedef struct _WINMM_Device {
 
     BOOL stopped;
     BOOL invalidated;
+    DWORD reopen_time;
     DWORD loop_counter;
     UINT32 bytes_per_frame, samples_per_sec, ofs_bytes, played_frames;
     UINT32 remainder_frames; /* header chunk frames already played when a device switch occurred */
@@ -263,6 +264,15 @@ static inline void WINMM_DecomposeHWAVE(HWAVE hwave, UINT *mmdevice_index,
 static inline BOOL WINMM_IsStreamLost(HRESULT hr)
 {
     return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING;
+}
+
+static BOOL WINMM_IsMapperDevice(WINMM_Device *device)
+{
+    UINT mmdevice_index, device_index, junk;
+    BOOL is_out;
+
+    WINMM_DecomposeHWAVE(device->handle, &mmdevice_index, &is_out, &device_index, &junk);
+    return mmdevice_index == MAPPER_INDEX;
 }
 
 static void WINMM_InitDevice(WINMM_Device *device)
@@ -1159,7 +1169,11 @@ static LRESULT WINMM_OpenDevice(WINMM_Device *device, WINMM_OpenInfo *info,
             if(ret != MMSYSERR_NOERROR || info->flags & WAVE_FORMAT_QUERY)
                 goto error;
         }else{
-            WARN("Initialize failed: %08lx\n", hr);
+            /* Expected while WID_ReopenMapper() retries. */
+            if(device->invalidated)
+                TRACE("Initialize failed: %08lx\n", hr);
+            else
+                WARN("Initialize failed: %08lx\n", hr);
             ret = hr2mmr(hr);
             goto error;
         }
@@ -1873,10 +1887,93 @@ static void WID_PullACMData(WINMM_Device *device)
     device->acm_hdr.cbDstLengthUsed = 0;
 }
 
+/* Keeps the handle and the queued buffers, and the dead stream on failure. Lock order as in
+ * notif_OnDefaultDeviceChanged: g_devthread_lock before the device lock. */
+static void WID_ReopenMapper(WINMM_Device *device)
+{
+    IMMDevice *old_device;
+    IAudioClient *old_client;
+    IAudioCaptureClient *old_capture;
+    IAudioClock *old_clock;
+    WAVEFORMATEX *old_fmt;
+    WINMM_MMDevice *old_parent;
+    WINMM_OpenInfo info;
+    BOOL stopped;
+    MMRESULT mr;
+    HRESULT hr = E_FAIL;
+
+    EnterCriticalSection(&g_devthread_lock);
+    EnterCriticalSection(&device->lock);
+
+    if(!device->open || !device->invalidated){
+        LeaveCriticalSection(&device->lock);
+        LeaveCriticalSection(&g_devthread_lock);
+        return;
+    }
+
+    stopped = device->stopped;
+    old_device = device->device;
+    old_client = device->client;
+    old_capture = device->capture;
+    old_clock = device->clock;
+    old_fmt = device->orig_fmt;
+    old_parent = device->parent;
+    device->device = NULL;
+    device->client = NULL;
+    device->capture = NULL;
+    device->clock = NULL;
+    device->orig_fmt = NULL;
+    device->parent = read_map(g_in_map, 0);
+
+    info.handle = device->handle;
+    info.req_device = WAVE_MAPPER;
+    info.format = old_fmt;
+    info.callback = device->cb_info.callback;
+    info.cb_user = device->cb_info.user;
+    info.flags = (device->cb_info.flags << 16) | WAVE_FORMAT_DIRECT;
+    info.reset = FALSE;
+
+    mr = WINMM_OpenDevice(device, &info, FALSE);
+    if(mr == MMSYSERR_NOERROR)
+        hr = IAudioClient_GetService(device->client, &IID_IAudioCaptureClient,
+                (void**)&device->capture);
+
+    if(FAILED(hr)){
+        TRACE("reopen failed: %u, %08lx\n", mr, hr);
+        if(device->client)
+            IAudioClient_Release(device->client);
+        if(device->clock)
+            IAudioClock_Release(device->clock);
+        if(device->device)
+            IMMDevice_Release(device->device);
+        free(device->orig_fmt);
+        device->device = old_device;
+        device->client = old_client;
+        device->capture = old_capture;
+        device->clock = old_clock;
+        device->orig_fmt = old_fmt;
+        device->parent = old_parent;
+        device->invalidated = TRUE;
+    }else{
+        TRACE("reopened %p\n", device->handle);
+        IAudioCaptureClient_Release(old_capture);
+        IAudioClock_Release(old_clock);
+        IAudioClient_Release(old_client);
+        IMMDevice_Release(old_device);
+        free(old_fmt);
+        if(!stopped)
+            WINMM_BeginPlaying(device);
+    }
+
+    LeaveCriticalSection(&device->lock);
+    LeaveCriticalSection(&g_devthread_lock);
+}
+
 static void WID_PullData(WINMM_Device *device)
 {
     WINMM_CBInfo cb_info;
     WAVEHDR *queue, *first = NULL, *last = NULL;
+    BOOL reopen;
     HRESULT hr;
 
     TRACE("(%p)\n", device->handle);
@@ -1904,6 +2001,7 @@ static void WID_PullData(WINMM_Device *device)
             if(FAILED(hr)){
                 WARN("GetBuffer failed: %08lx\n", hr);
                 device->invalidated = WINMM_IsStreamLost(hr);
+                device->reopen_time = GetTickCount();
             }else /* AUDCLNT_S_BUFFER_EMPTY success code */
                 IAudioCaptureClient_ReleaseBuffer(device->capture, 0);
             goto exit;
@@ -1944,6 +2042,11 @@ static void WID_PullData(WINMM_Device *device)
 exit:
     cb_info = device->cb_info;
 
+    reopen = device->invalidated && WINMM_IsMapperDevice(device) &&
+            (LONG)(GetTickCount() - device->reopen_time) >= 0;
+    if(reopen)
+        device->reopen_time = GetTickCount() + 250;
+
     LeaveCriticalSection(&device->lock);
 
     if(last){
@@ -1956,6 +2059,10 @@ exit:
             first = next;
         }
     }
+
+    /* Like Windows, the waveIn mapper survives an audio service restart. */
+    if(reopen)
+        WID_ReopenMapper(device);
 }
 
 static MMRESULT WINMM_BeginPlaying(WINMM_Device *device)
@@ -3547,7 +3654,8 @@ UINT WINAPI waveInAddBuffer(HWAVEIN hWaveIn, WAVEHDR *header, UINT uSize)
     if(!WINMM_ValidateAndLock(device))
         return MMSYSERR_INVALHANDLE;
 
-    if(device->invalidated){
+    /* The mapper reopens on the default device, see WID_PullData(). */
+    if(device->invalidated && !WINMM_IsMapperDevice(device)){
         LeaveCriticalSection(&device->lock);
         return MMSYSERR_NODRIVER;
     }
