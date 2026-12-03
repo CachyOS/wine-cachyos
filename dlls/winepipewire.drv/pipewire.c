@@ -75,6 +75,7 @@
 #include "mmdeviceapi.h"
 #include "initguid.h"
 #include "audioclient.h"
+#include "audiopolicy.h"
 #include "devpkey.h"
 DEFINE_GUID(GUID_NULL,0,0,0,0,0,0,0,0,0,0,0);
 
@@ -167,6 +168,7 @@ struct pipewire_stream
     UINT32 rate_connected; /* negotiated stream rate; SPA_PROP_rate is absolute vs this */
     char last_error[128]; /* set on ERROR callback; emitted once from Wine path */
     BOOL pending_error;
+    UINT32 disconnect;    /* atomic, set once: 1 + AudioSessionDisconnectReason */
 
     DWORD flags;
     AUDIO_STREAM_CATEGORY category;
@@ -943,13 +945,38 @@ static NTSTATUS pipewire_process_detach(void *args)
     return STATUS_SUCCESS;
 }
 
+static void disconnect_bump(void);
+
+/* PipeWire loop thread or loop lock held: atomics and a broadcast only. */
+static void stream_mark_disconnected(struct pipewire_stream *stream,
+                                     AudioSessionDisconnectReason reason)
+{
+    UINT32 none = 0;
+
+    if (__atomic_compare_exchange_n(&stream->disconnect, &none, reason + 1, FALSE,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        disconnect_bump();
+}
+
+/* PipeWire loop thread or loop lock held. */
+static void streams_mark_disconnected(AudioSessionDisconnectReason reason)
+{
+    struct pipewire_stream *stream;
+
+    LIST_FOR_EACH_ENTRY(stream, &g_streams, struct pipewire_stream, entry)
+        stream_mark_disconnected(stream, reason);
+}
+
 static void on_core_error(void *data, uint32_t id, int seq, int res, const char *message)
 {
     /* Runs on the PipeWire loop thread: pw API only, no ntdll/Wine calls. */
     if (id == PW_ID_CORE)
     {
         if (res == -EPIPE)
+        {
             core_dead = TRUE;
+            streams_mark_disconnected(DisconnectReasonServerShutdown);
+        }
         else
             core_error = TRUE;
         core_last_res = res;
@@ -1038,6 +1065,7 @@ static HRESULT pipewire_connect(const WCHAR *appname)
             }
             LIST_FOR_EACH_ENTRY(stream, &g_streams, struct pipewire_stream, entry)
             {
+                stream_mark_disconnected(stream, DisconnectReasonServerShutdown);
                 if (!stream->pw)
                     continue;
                 spa_hook_remove(&stream->stream_listener);
@@ -1076,7 +1104,7 @@ static HRESULT pipewire_connect(const WCHAR *appname)
     if (!(pw_core_global = pw_context_connect(pw_ctx, props, 0)))
     {
         WARN("pw_context_connect failed\n");
-        return AUDCLNT_E_ENDPOINT_CREATE_FAILED;
+        return AUDCLNT_E_SERVICE_NOT_RUNNING;
     }
     pw_core_add_listener(pw_core_global, &core_listener, &core_events, NULL);
     core_listener_added = TRUE;
@@ -1141,6 +1169,8 @@ static UINT64 watch_generation;     /* atomic */
 static UINT64 watch_last_event_ns;  /* atomic */
 static int watch_quit;              /* atomic */
 static int watch_dead;              /* atomic */
+static int watch_cond_ready;        /* atomic */
+static UINT64 disconnect_generation; /* atomic */
 
 /* Loop lock protected. */
 static struct pw_core *watch_core;
@@ -1167,6 +1197,15 @@ static void watch_bump(void)
     __atomic_store_n(&watch_last_event_ns, monotonic_ns(), __ATOMIC_RELEASE);
     __atomic_add_fetch(&watch_generation, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&watch_cond);
+}
+
+/* The loop thread may get here before watch_start has initialized the cond;
+ * nobody can be waiting on it then. */
+static void disconnect_bump(void)
+{
+    __atomic_add_fetch(&disconnect_generation, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&watch_cond_ready, __ATOMIC_ACQUIRE))
+        pthread_cond_broadcast(&watch_cond);
 }
 
 static int on_watch_meta_property(void *data, uint32_t subject, const char *key,
@@ -1273,6 +1312,9 @@ static void on_watch_core_error(void *data, uint32_t id, int seq, int res, const
 {
     if (id != PW_ID_CORE)
         return;
+    /* The daemon is gone: the stream core may report it later in this loop pass. */
+    if (res == -EPIPE)
+        streams_mark_disconnected(DisconnectReasonServerShutdown);
     __atomic_store_n(&watch_dead, TRUE, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&watch_cond);
 }
@@ -1312,6 +1354,7 @@ static void watch_cond_init(void)
     pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
     pthread_cond_init(&watch_cond, &attr);
     pthread_condattr_destroy(&attr);
+    __atomic_store_n(&watch_cond_ready, TRUE, __ATOMIC_RELEASE);
 }
 
 static NTSTATUS pipewire_main_loop_stop(void *args)
@@ -2401,7 +2444,7 @@ static BOOL refresh_device_cache(UINT32 *default_changed)
     return TRUE;
 }
 
-static NTSTATUS pipewire_wait_endpoint_change(void *args)
+static NTSTATUS endpoint_change_wait(void *args)
 {
     struct wait_endpoint_change_params *params = args;
     UINT64 gen, now, first, last, deadline;
@@ -2429,6 +2472,9 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
         if (__atomic_load_n(&watch_dead, __ATOMIC_ACQUIRE))
             goto dead;
         gen = __atomic_load_n(&watch_generation, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&disconnect_generation, __ATOMIC_ACQUIRE) !=
+            params->disconnect_generation)
+            goto disconnect;
         if (gen != params->generation)
             break;
         if ((now = monotonic_ns()) >= deadline)
@@ -2446,6 +2492,9 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
     {
         if (__atomic_load_n(&watch_quit, __ATOMIC_ACQUIRE))
             goto quit;
+        if (__atomic_load_n(&disconnect_generation, __ATOMIC_ACQUIRE) !=
+            params->disconnect_generation)
+            goto disconnect;
         last = __atomic_load_n(&watch_last_event_ns, __ATOMIC_ACQUIRE);
         now = monotonic_ns();
         if (now - last >= WATCH_QUIET_NS || now - first >= WATCH_CAP_NS)
@@ -2474,6 +2523,31 @@ quit:
 dead:
     pthread_mutex_unlock(&watch_mutex);
     params->result = AUDCLNT_E_SERVICE_NOT_RUNNING;
+    return STATUS_SUCCESS;
+disconnect:
+    pthread_mutex_unlock(&watch_mutex);
+    params->result = S_OK;
+    return STATUS_SUCCESS;
+}
+
+/* A disconnect ends the wait before any refresh, so sessions hear of it first. */
+static NTSTATUS pipewire_wait_endpoint_change(void *args)
+{
+    struct wait_endpoint_change_params *params = args;
+    NTSTATUS status = endpoint_change_wait(params);
+
+    params->disconnect_generation = __atomic_load_n(&disconnect_generation, __ATOMIC_ACQUIRE);
+    return status;
+}
+
+static NTSTATUS pipewire_get_disconnect_reason(void *args)
+{
+    struct get_disconnect_reason_params *params = args;
+    struct pipewire_stream *stream = handle_get_stream(params->stream);
+    UINT32 disconnect = __atomic_load_n(&stream->disconnect, __ATOMIC_ACQUIRE);
+
+    params->result = disconnect ? S_OK : S_FALSE;
+    params->reason = disconnect ? disconnect - 1 : 0;
     return STATUS_SUCCESS;
 }
 
@@ -3052,6 +3126,11 @@ static void on_stream_state_changed(void *data, enum pw_stream_state old,
         copy_cstr(stream->last_error, sizeof(stream->last_error), error);
         stream->pending_error = TRUE;
     }
+    /* A failed connect is create_stream's error, not a disconnect. */
+    if ((state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) &&
+        (old == PW_STREAM_STATE_PAUSED || old == PW_STREAM_STATE_STREAMING))
+        stream_mark_disconnected(stream, core_dead ? DisconnectReasonServerShutdown
+                                                   : DisconnectReasonDeviceRemoval);
     if (pw_loop_global)
         pw_thread_loop_signal(pw_loop_global, false);
 }
@@ -3216,7 +3295,7 @@ static BOOL stream_valid(struct pipewire_stream *stream)
              debugstr_a(stream->last_error[0] ? stream->last_error : NULL));
         stream->pending_error = FALSE;
     }
-    if (!stream->pw)
+    if (!stream->pw || __atomic_load_n(&stream->disconnect, __ATOMIC_ACQUIRE))
         return FALSE;
     st = pw_stream_get_state(stream->pw, NULL);
     return st == PW_STREAM_STATE_PAUSED || st == PW_STREAM_STATE_STREAMING;
@@ -3776,6 +3855,9 @@ static NTSTATUS pipewire_create_stream(void *args)
     }
 
 exit:
+    /* A daemon that is shutting down still accepts the connection. */
+    if (hr == AUDCLNT_E_ENDPOINT_CREATE_FAILED && core_dead)
+        hr = AUDCLNT_E_SERVICE_NOT_RUNNING;
     if (FAILED(params->result = hr))
     {
         if (stream->pw)
@@ -4156,7 +4238,7 @@ static NTSTATUS pipewire_start(void *args)
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = S_OK;
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
         return STATUS_SUCCESS;
     }
 
@@ -4209,10 +4291,11 @@ static NTSTATUS pipewire_stop(void *args)
 
     TRACE("stream %p.\n", stream);
     pw_thread_loop_lock(pw_loop_global);
+    /* Windows treats a disconnected stream as stopped: Stop returns S_FALSE, Reset S_OK. */
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        params->result = S_FALSE;
         return STATUS_SUCCESS;
     }
 
@@ -4312,7 +4395,7 @@ static NTSTATUS pipewire_reset(void *args)
     if (!stream_valid(stream))
     {
         pw_thread_loop_unlock(pw_loop_global);
-        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        params->result = S_OK;
         return STATUS_SUCCESS;
     }
 
@@ -4513,6 +4596,13 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
     BYTE *buffer;
 
     pw_thread_loop_lock(pw_loop_global);
+    if (!stream_valid(stream))
+    {
+        stream->locked = 0;
+        pw_thread_loop_unlock(pw_loop_global);
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        return STATUS_SUCCESS;
+    }
     if (!stream->locked || !params->written_frames)
     {
         stream->locked = 0;
@@ -4629,6 +4719,13 @@ static NTSTATUS pipewire_release_capture_buffer(void *args)
     struct pipewire_stream *stream = handle_get_stream(params->stream);
 
     pw_thread_loop_lock(pw_loop_global);
+    if (!stream_valid(stream))
+    {
+        stream->locked = 0;
+        pw_thread_loop_unlock(pw_loop_global);
+        params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        return STATUS_SUCCESS;
+    }
     if (!stream->locked && params->done)
     {
         pw_thread_loop_unlock(pw_loop_global);
@@ -5021,6 +5118,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
     pipewire_not_implemented,
     pipewire_not_implemented,
     pipewire_wait_endpoint_change,
+    pipewire_get_disconnect_reason,
 };
 
 C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
@@ -5517,6 +5615,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
     pipewire_not_implemented,
     pipewire_not_implemented,
     pipewire_wait_endpoint_change,
+    pipewire_get_disconnect_reason,
 };
 
 C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);

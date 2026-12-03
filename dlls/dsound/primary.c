@@ -361,9 +361,12 @@ HRESULT DSOUND_ReopenDevice(DirectSoundDevice *device, BOOL forcewave)
             AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
             800000, 0, wfx, NULL);
     if(FAILED(hres)){
-        IAudioClient_Release(client);
-        ERR("Initialize failed: %08lx\n", hres);
-        return hres;
+        /* Expected while the mixer thread retries a lost device. */
+        if (device->lost)
+            TRACE("Initialize failed: %08lx\n", hres);
+        else
+            ERR("Initialize failed: %08lx\n", hres);
+        goto err;
     }
 
     hres = IAudioClient_SetEventHandle(client, device->sleepev);
