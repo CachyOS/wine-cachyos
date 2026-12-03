@@ -1150,6 +1150,9 @@ static uint32_t watch_node_ids[WATCH_MAX_NODES];
 static unsigned int watch_node_count;
 static BOOL watch_overflow, watch_ready;
 static int watch_sync_seq;
+static struct pw_metadata *watch_meta;
+static struct spa_hook watch_meta_listener;
+static uint32_t watch_meta_id = SPA_ID_INVALID;
 
 static UINT64 monotonic_ns(void)
 {
@@ -1166,12 +1169,56 @@ static void watch_bump(void)
     pthread_cond_broadcast(&watch_cond);
 }
 
+static int on_watch_meta_property(void *data, uint32_t subject, const char *key,
+                                  const char *type, const char *value)
+{
+    if (subject != PW_ID_CORE || !watch_ready)
+        return 0;
+    if (!key || !strcmp(key, "default.audio.sink") || !strcmp(key, "default.audio.source"))
+        watch_bump();
+    return 0;
+}
+
+static const struct pw_metadata_events watch_meta_events = {
+    PW_VERSION_METADATA_EVENTS,
+    .property = on_watch_meta_property,
+};
+
+static void watch_meta_release(void)
+{
+    if (!watch_meta)
+        return;
+    spa_hook_remove(&watch_meta_listener);
+    pw_proxy_destroy((struct pw_proxy *)watch_meta);
+    watch_meta = NULL;
+    watch_meta_id = SPA_ID_INVALID;
+}
+
+static void watch_meta_bind(uint32_t id)
+{
+    if (!(watch_meta = pw_registry_bind(watch_registry, id, PW_TYPE_INTERFACE_Metadata,
+                                        PW_VERSION_METADATA, 0)))
+        return;
+    watch_meta_id = id;
+    pw_metadata_add_listener(watch_meta, &watch_meta_listener, &watch_meta_events, NULL);
+}
+
 static void on_watch_global(void *data, uint32_t id, uint32_t permissions, const char *type,
                             uint32_t version, const struct spa_dict *props)
 {
     const char *media_class;
 
-    if (!type || !props || strcmp(type, PW_TYPE_INTERFACE_Node))
+    if (!type || !props)
+        return;
+    if (!strcmp(type, PW_TYPE_INTERFACE_Metadata))
+    {
+        const char *name = spa_dict_lookup(props, PW_KEY_METADATA_NAME);
+
+        if (!watch_meta && name && !strcmp(name, "default"))
+            watch_meta_bind(id);
+        return;
+    }
+    if (strcmp(type, PW_TYPE_INTERFACE_Node))
         return;
     if (!(media_class = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS)))
         return;
@@ -1188,6 +1235,12 @@ static void on_watch_global(void *data, uint32_t id, uint32_t permissions, const
 static void on_watch_global_remove(void *data, uint32_t id)
 {
     unsigned int i;
+
+    if (id == watch_meta_id)
+    {
+        watch_meta_release();
+        return;
+    }
 
     for (i = 0; i < watch_node_count; i++)
         if (watch_node_ids[i] == id)
@@ -1233,6 +1286,7 @@ static const struct pw_core_events watch_core_events = {
 /* Called with the loop lock held. */
 static void watch_teardown(void)
 {
+    watch_meta_release();
     if (watch_registry)
     {
         spa_hook_remove(&watch_registry_listener);
@@ -2306,8 +2360,20 @@ static void watch_wait_until(UINT64 ns)
     pthread_cond_timedwait(&watch_cond, &watch_mutex, &ts);
 }
 
+/* A default cleared and set back to the same node is not a change, as on Windows. */
+static void update_reported_default(EDataFlow flow, const char *name, UINT32 *changed)
+{
+    static char reported[2][256];
+
+    if (!name[0])
+        return;
+    if (reported[flow][0] && strcmp(reported[flow], name))
+        *changed |= 1u << flow;
+    lstrcpynA(reported[flow], name, sizeof(reported[flow]));
+}
+
 /* Probe first, swap after: readers never see an empty list. */
-static BOOL refresh_device_cache(void)
+static BOOL refresh_device_cache(UINT32 *default_changed)
 {
     struct probe p;
 
@@ -2325,9 +2391,11 @@ static BOOL refresh_device_cache(void)
     list_init(&g_capture_devices);
     g_default_sink[0] = g_default_source[0] = '\0';
     build_device_cache(&p);
-    TRACE("refreshed: %u sinks default=%s, %u sources default=%s\n",
+    update_reported_default(eRender, g_default_sink, default_changed);
+    update_reported_default(eCapture, g_default_source, default_changed);
+    TRACE("refreshed: %u sinks default=%s, %u sources default=%s, default changed %#x\n",
           list_count(&g_render_devices), debugstr_a(g_default_sink),
-          list_count(&g_capture_devices), debugstr_a(g_default_source));
+          list_count(&g_capture_devices), debugstr_a(g_default_source), *default_changed);
     pthread_mutex_unlock(&device_lists_mutex);
     free_probe(&p);
     return TRUE;
@@ -2339,6 +2407,7 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
     UINT64 gen, now, first, last, deadline;
 
     params->quit = FALSE;
+    params->default_changed = 0;
     if (!params->timeout_ms)
     {
         params->generation = __atomic_load_n(&watch_generation, __ATOMIC_ACQUIRE);
@@ -2388,7 +2457,7 @@ static NTSTATUS pipewire_wait_endpoint_change(void *args)
 
     TRACE("endpoint change, generation %s -> %s\n",
           wine_dbgstr_longlong(params->generation), wine_dbgstr_longlong(gen));
-    if (!refresh_device_cache())
+    if (!refresh_device_cache(&params->default_changed))
     {
         params->result = AUDCLNT_E_SERVICE_NOT_RUNNING;
         return STATUS_SUCCESS;

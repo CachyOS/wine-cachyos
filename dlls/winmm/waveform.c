@@ -785,6 +785,8 @@ static HRESULT reroute_mapper_device(WINMM_Device *device, BOOL is_out)
 static HRESULT WINAPI notif_OnDefaultDeviceChanged(IMMNotificationClient *iface,
         EDataFlow flow, ERole role, const WCHAR *device_id)
 {
+    WINMM_MMDevice *prev;
+    BOOL changed;
     UINT i;
 
     TRACE("%u %u %s\n", flow, role, wine_dbgstr_w(device_id));
@@ -794,10 +796,21 @@ static HRESULT WINAPI notif_OnDefaultDeviceChanged(IMMNotificationClient *iface,
 
     EnterCriticalSection(&g_devthread_lock);
 
-    if(flow == eRender)
+    if(flow == eRender){
+        prev = g_out_map[0];
         update_mapping(&g_out_map, g_outmmdevices_count, device_id);
-    else
+        changed = g_out_map[0] != prev;
+    }else{
+        prev = g_in_map[0];
         update_mapping(&g_in_map, g_inmmdevices_count, device_id);
+        changed = g_in_map[0] != prev;
+    }
+
+    /* Same device: a reopen would only drop the audio already written to the client. */
+    if(!changed){
+        LeaveCriticalSection(&g_devthread_lock);
+        return S_OK;
+    }
 
     for(i = 0; i < MAX_DEVICES && g_out_mapper_devices[i]; ++i)
         reroute_mapper_device(g_out_mapper_devices[i], TRUE);
