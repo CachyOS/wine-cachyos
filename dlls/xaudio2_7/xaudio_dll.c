@@ -499,7 +499,9 @@ static void FAUDIOCALL XA2ECB_OnCriticalError(FAudioEngineCallback *iface,
 {
     IXAudio2Impl *This = impl_from_FAudioEngineCallback(iface);
     int i;
-    TRACE("%p\n", This);
+    TRACE("%p, %#x\n", This, error);
+    if (error == FAUDIO_E_DEVICE_INVALIDATED)
+        error = This->device_lost_error;
     for(i = 0; i < This->ncbs && This->cbs[i]; ++i)
         IXAudio2EngineCallback_OnCriticalError(This->cbs[i], error);
 }
@@ -1748,6 +1750,7 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
 {
     IXAudio2Impl *This = impl_from_IXAudio2(iface);
     FAudioEffectChain *chain;
+    HRESULT hr;
 
     TRACE("(%p)->(%p, %u, %u, 0x%x, %p)\n", This,
             ppMasteringVoice, inputChannels, inputSampleRate, flags, pEffectChain);
@@ -1777,15 +1780,33 @@ static HRESULT WINAPI IXAudio2Impl_CreateMasteringVoice(IXAudio2 *iface,
 #if XAUDIO2_VER >= 8
     TRACE("device id %s, category %#x\n", debugstr_w(deviceId), streamCategory);
 
-    FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
+    /* Windows values (build 26100). A default device voice only dies on a service restart. */
+    if (deviceId || (flags & XAUDIO2_NO_VIRTUAL_AUDIO_CLIENT))
+        This->device_lost_error = 0x88880001;
+    else
+        This->device_lost_error = HRESULT_FROM_WIN32(RPC_S_UNKNOWN_IF);
+
+    hr = FAudio_CreateMasteringVoice8(This->faudio, &This->mst.faudio_voice, inputChannels,
             inputSampleRate, flags, NULL /* TODO: (uint16_t*)deviceId */,
             This->mst.effect_chain, (FAudioStreamCategory)streamCategory);
 #else
     TRACE("device index %u\n", index);
 
-    FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
+    This->device_lost_error = XAUDIO2_E_DEVICE_INVALIDATED;
+
+    hr = FAudio_CreateMasteringVoice(This->faudio, &This->mst.faudio_voice, inputChannels,
             inputSampleRate, flags, index, This->mst.effect_chain);
 #endif
+
+    if (FAILED(hr))
+    {
+        WARN("Failed to create the mastering voice: %#lx\n", hr);
+        free_effect_chain(This->mst.effect_chain);
+        This->mst.effect_chain = NULL;
+        *ppMasteringVoice = NULL;
+        LeaveCriticalSection(&This->mst.lock);
+        return hr == FAUDIO_E_DEVICE_INVALIDATED ? XAUDIO2_E_DEVICE_INVALIDATED : hr;
+    }
 
     This->mst.in_use = TRUE;
 

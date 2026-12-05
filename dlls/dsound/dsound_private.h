@@ -107,7 +107,18 @@ struct DirectSoundDevice
 
     HANDLE sleepev, thread;
     struct list entry;
+
+    /* DSDEVID_Default(Voice)Playback if the application asked for the default, else GUID_NULL */
+    GUID                        default_guid;
+    BOOL                        lost;
+    DWORD                       reopen_time;
 };
+
+/* Windows reports a lost named device to the application, and keeps the default playing. */
+static inline BOOL DSOUND_BuffersLost(const DirectSoundDevice *device)
+{
+    return device->lost && IsEqualGUID(&device->default_guid, &GUID_NULL);
+}
 
 /* reference counted buffer memory for duplicated buffer memory */
 typedef struct BufferMemory
