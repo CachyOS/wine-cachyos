@@ -3850,8 +3850,9 @@ static VkResult record_fsr_cmd(struct vulkan_device *device, struct swapchain *s
     /* 2nd pass (rcas) */
 
     c.fp[0] = exp2f(-swapchain->upscaler.fsr.sharpness);
-    c.uint[2] = swapchain->host_extents.width;
-    c.uint[3] = swapchain->host_extents.height;
+    /* the shader clamps texel loads to this, so it is the last valid texel */
+    c.uint[2] = swapchain->host_extents.width - 1;
+    c.uint[3] = swapchain->host_extents.height - 1;
     c.uint[4] = 0;
     c.uint[5] = 0;
     c.uint[6] = 0 + swapchain->host_extents.width;
