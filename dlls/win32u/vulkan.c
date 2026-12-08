@@ -3641,7 +3641,6 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
         submit_info.pCommandBuffers = blit_cmds;
         submit_info.signalSemaphoreCount = 1;
         submit_info.pSignalSemaphores = &blit_sema;
-        device->p_vkQueueSubmit( queue->host.queue, 1, &submit_info, VK_NULL_HANDLE );
 
         if ((queue->device->low_latency_enabled) &&
             (present_id = win32u_vk_find_struct(present_info, PRESENT_ID_KHR)))
@@ -3651,6 +3650,8 @@ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentI
             latencySubmitInfo.presentID = *present_id->pPresentIds;
             submit_info.pNext = &latencySubmitInfo;
         }
+
+        device->p_vkQueueSubmit( queue->host.queue, 1, &submit_info, VK_NULL_HANDLE );
 
         present_info->waitSemaphoreCount = 1;
         present_info->pWaitSemaphores = &blit_sema;
