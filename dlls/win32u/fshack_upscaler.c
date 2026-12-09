@@ -47,7 +47,7 @@ enum
     MAX_PASS_BARRIERS = 3,
 };
 
-static const uint32_t WORKGROUP_TILE_SIZE = 8;
+static const uint32_t WORKGROUP_TILE_SIZE = 16;
 static const float SHARPNESS_UNITS_PER_STOP = 10.0f;
 static const float TEXEL_CENTER = 0.5f;
 static const VkFormat TMP_IMAGE_FORMAT = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
