@@ -1,7 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive: require
 
-layout(local_size_x=8, local_size_y=8, local_size_z=1) in;
+layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
 
 layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1) uniform writeonly image2D outImage;
@@ -21,14 +21,28 @@ layout(push_constant) uniform pushConstants {
 };
 
 
-void main()
+void easu(uvec2 pos)
 {
     vec3 color;
 
-    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, c4.zw)))
+    if (any(greaterThanEqual(pos, c4.zw)))
         return;
 
-    FsrEasuLiteF(color, uvec2(gl_GlobalInvocationID.xy), c1, c2, c3, c4);
+    FsrEasuLiteF(color, pos, c1, c2, c3, c4);
 
-    imageStore(outImage, ivec2(gl_GlobalInvocationID.xy), vec4(color, 1.0));
+    imageStore(outImage, ivec2(pos), vec4(color, 1.0));
+}
+
+void main()
+{
+    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
+    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
+
+    easu(pos);
+    pos.x += 8u;
+    easu(pos);
+    pos.y += 8u;
+    easu(pos);
+    pos.x -= 8u;
+    easu(pos);
 }
