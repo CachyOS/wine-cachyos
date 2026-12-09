@@ -2843,6 +2843,14 @@ out:
     return res;
 }
 
+/* With FSR the hack also runs at native resolution, where there is nothing to upscale: only RCAS
+ * runs, reading the user image directly, and the intermediate fsr images are not created. */
+static BOOL fs_hack_fsr_is_native( const struct swapchain *swapchain )
+{
+    return swapchain->extents.width == swapchain->host_extents.width &&
+           swapchain->extents.height == swapchain->host_extents.height;
+}
+
 static VkResult create_descriptor_set( struct vulkan_device *device, struct swapchain *swapchain, struct fs_hack_image *hack )
 {
     VkDescriptorImageInfo userDescriptorImageInfo = {0}, realDescriptorImageInfo = {0};
@@ -2894,7 +2902,7 @@ static VkResult create_descriptor_set( struct vulkan_device *device, struct swap
             return res;
         }
 
-        userDescriptorImageInfo.imageView = hack->fsr_view;
+        userDescriptorImageInfo.imageView = fs_hack_fsr_is_native( swapchain ) ? hack->user_view : hack->fsr_view;
 
         realDescriptorImageInfo.imageView = hack->swapchain_view;
 
@@ -3045,6 +3053,9 @@ static VkResult init_compute_state( struct vulkan_device *device, struct swapcha
                 goto fail;
         }
 
+        /* at native resolution rcas reads the user image, no intermediate images needed */
+        if (fs_hack_fsr_is_native( swapchain )) goto fsr_images_done;
+
         /* create intermediate fsr images */
         for (i = 0; i < swapchain->n_images; ++i)
         {
@@ -3150,6 +3161,7 @@ static VkResult init_compute_state( struct vulkan_device *device, struct swapcha
                 goto fail;
             }
         }
+fsr_images_done:
     }
 
     for (i = 0; i < swapchain->n_images; ++i)
@@ -3411,7 +3423,8 @@ static VkResult win32u_vkSetLatencySleepModeNV(VkDevice device, VkSwapchainKHR s
 static BOOL surface_get_fshack_dpi( struct surface *surface )
 {
     UINT dpi = NtUserGetDpiForWindow( surface->hwnd ), raw = NtUserGetWinMonitorDpi( surface->hwnd, MDT_RAW_DPI );
-    return fshack_enabled && dpi != raw ? raw : 0;
+    /* with FSR the hack also runs at native resolution, to apply the rcas sharpening */
+    return fshack_enabled && (dpi != raw || fs_hack_is_fsr( NULL, NULL, NULL )) ? raw : 0;
 }
 
 static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwapchainCreateInfoKHR *create_info,
@@ -3846,6 +3859,98 @@ static VkResult record_compute_cmd( struct vulkan_device *device, struct swapcha
     return VK_SUCCESS;
 }
 
+/* rcas pass, reading the input bound in fsr_set and writing the swapchain image */
+static void record_rcas_pass(struct vulkan_device *device, struct swapchain *swapchain, struct fs_hack_image *hack)
+{
+    union
+    {
+        uint32_t uint[8];
+        float    fp[8];
+    } c;
+
+    c.fp[0] = exp2f(-swapchain->upscaler.fsr.sharpness);
+    c.uint[1] = 0;
+    /* the shader clamps texel loads to this, so it is the last valid texel */
+    c.uint[2] = swapchain->host_extents.width - 1;
+    c.uint[3] = swapchain->host_extents.height - 1;
+    c.uint[4] = 0;
+    c.uint[5] = 0;
+    c.uint[6] = 0 + swapchain->host_extents.width;
+    c.uint[7] = 0 + swapchain->host_extents.height;
+
+    bind_pipeline(device, hack->cmd, &swapchain->fsr_rcas_pipeline, hack->fsr_set, c.uint);
+
+    /* local sizes in shader are 8 */
+    device->p_vkCmdDispatch(hack->cmd, ceil(swapchain->host_extents.width / 8.),
+            ceil(swapchain->host_extents.height / 8.), 1);
+}
+
+/* FSR at native resolution: no upscaling, only the rcas sharpening pass, reading the user image */
+static VkResult record_rcas_cmd(struct vulkan_device *device, struct swapchain *swapchain, struct fs_hack_image *hack)
+{
+    VkImageMemoryBarrier barriers[2] = {{0}};
+    VkCommandBufferBeginInfo beginInfo = {0};
+    VkResult result;
+
+    TRACE("recording rcas command\n");
+
+    init_barrier(&barriers[0]);
+    init_barrier(&barriers[1]);
+
+    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+
+    device->p_vkBeginCommandBuffer(hack->cmd, &beginInfo);
+
+    /* transition user image from PRESENT_SRC to SHADER_READ */
+    barriers[0].oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barriers[0].image = hack->user_image;
+    barriers[0].srcAccessMask = 0;
+    barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+    /* transition swapchain image from whatever to GENERAL */
+    // just in case for future people: don't delete or merge these transitions,
+    // it breaks AMD (black screen) as it relies on them for DCC
+    barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barriers[1].image = hack->swapchain_image;
+    barriers[1].srcAccessMask = 0;
+    barriers[1].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+
+    device->p_vkCmdPipelineBarrier(hack->cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 2, barriers);
+
+    /* rcas pass */
+    record_rcas_pass(device, swapchain, hack);
+
+    /* transition swapchain image from GENERAL to PRESENT_SRC */
+    barriers[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+    barriers[0].newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barriers[0].image = hack->swapchain_image;
+    barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barriers[0].dstAccessMask = 0;
+
+    /* transition user image from SHADER_READ back to PRESENT_SRC */
+    barriers[1].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barriers[1].newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barriers[1].image = hack->user_image;
+    barriers[1].srcAccessMask = 0;
+    barriers[1].dstAccessMask = 0;
+
+    device->p_vkCmdPipelineBarrier(hack->cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 2, barriers);
+
+    result = device->p_vkEndCommandBuffer(hack->cmd);
+    if (result != VK_SUCCESS)
+    {
+        ERR("vkEndCommandBuffer: %d\n", result);
+        return result;
+    }
+
+    return VK_SUCCESS;
+}
+
 static VkResult record_fsr_cmd(struct vulkan_device *device, struct swapchain *swapchain, struct fs_hack_image *hack)
 {
     VkImageMemoryBarrier barriers[3] = {{0}};
@@ -3858,6 +3963,8 @@ static VkResult record_fsr_cmd(struct vulkan_device *device, struct swapchain *s
     VkResult result;
 
     TRACE("recording compute command\n");
+
+    if (fs_hack_fsr_is_native(swapchain)) return record_rcas_cmd(device, swapchain, hack);
 
     init_barrier(&barriers[0]);
     init_barrier(&barriers[1]);
@@ -3956,21 +4063,7 @@ static VkResult record_fsr_cmd(struct vulkan_device *device, struct swapchain *s
                                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 3, barriers);
 
     /* 2nd pass (rcas) */
-
-    c.fp[0] = exp2f(-swapchain->upscaler.fsr.sharpness);
-    /* the shader clamps texel loads to this, so it is the last valid texel */
-    c.uint[2] = swapchain->host_extents.width - 1;
-    c.uint[3] = swapchain->host_extents.height - 1;
-    c.uint[4] = 0;
-    c.uint[5] = 0;
-    c.uint[6] = 0 + swapchain->host_extents.width;
-    c.uint[7] = 0 + swapchain->host_extents.height;
-
-    bind_pipeline(device, hack->cmd, &swapchain->fsr_rcas_pipeline, hack->fsr_set, c.uint);
-
-    /* local sizes in shader are 8 */
-    device->p_vkCmdDispatch(hack->cmd, ceil(swapchain->host_extents.width / 8.),
-            ceil(swapchain->host_extents.height / 8.), 1);
+    record_rcas_pass(device, swapchain, hack);
 
     /* transition swapchain image from GENERAL to PRESENT_SRC */
     barriers[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
