@@ -3145,7 +3145,7 @@ static VkResult win32u_vkSetLatencySleepModeNV(VkDevice device, VkSwapchainKHR s
     return vk_device->p_vkSetLatencySleepModeNV(vk_device->host.device, vk_swapchain->obj.host.swapchain, &sleep_mode_info_host);
 }
 
-static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *swapchain )
+static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *swapchain, VkColorSpaceKHR color_space )
 {
     struct fs_hack_upscaler_desc desc = {0};
     struct fs_hack_upscaler_image *images;
@@ -3164,6 +3164,7 @@ static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *s
 
     desc.user_extent = swapchain->extents;
     desc.host_extent = swapchain->host_extents;
+    desc.color_space = color_space;
     desc.filter = fs_hack_is_integer() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
     desc.image_count = swapchain->n_images;
     desc.images = images;
@@ -3374,7 +3375,7 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
             return res;
         }
 
-        if (fs_hack_upscaler_enabled() && (res = init_upscaler( device, swapchain )))
+        if (fs_hack_upscaler_enabled() && (res = init_upscaler( device, swapchain, create_info->imageColorSpace )))
         {
             ERR( "creating upscaler failed: %d\n", res );
             device->p_vkDestroySwapchainKHR( device->host.device, swapchain->obj.host.swapchain, NULL );
