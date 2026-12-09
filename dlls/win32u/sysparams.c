@@ -26,6 +26,7 @@
 
 #include <pthread.h>
 #include <assert.h>
+#include <string.h>
 
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
@@ -2358,13 +2359,13 @@ static void init_upscaler_options(void)
 
     if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
     {
-        for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcmp( e, names[i] )) break;
+        for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcasecmp( e, names[i] )) break;
         if (i < ARRAY_SIZE(names)) options->type = i;
         else WARN( "unknown upscaler %s, using blit\n", debugstr_a(e) );
     }
     /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
     else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
-        options->type = strcmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
+        options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
 
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
         options->sharpness = atoi( e );
@@ -2376,16 +2377,16 @@ static void init_upscaler_options(void)
     /* the mode values index the fsr sizes in get_screen_sizes, an empty or 0 value sets no mode */
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_MODE", "WINE_FULLSCREEN_FSR_MODE" )) && *e && *e != '0')
     {
-        if (!strcmp( e, "Ultra" ) || !strcmp( e, "ultra" )) options->mode = 3;
-        else if (!strcmp( e, "Quality" ) || !strcmp( e, "quality" )) options->mode = 2;
-        else if (!strcmp( e, "Balanced" ) || !strcmp( e, "balanced" )) options->mode = 1;
-        else if (!strcmp( e, "Performance" ) || !strcmp( e, "performance" )) options->mode = 0;
+        if (!strcasecmp( e, "ultra" )) options->mode = 3;
+        else if (!strcasecmp( e, "quality" )) options->mode = 2;
+        else if (!strcasecmp( e, "balanced" )) options->mode = 1;
+        else if (!strcasecmp( e, "performance" )) options->mode = 0;
         /* if the user mistyped the mode, use balanced */
         else options->mode = 1;
     }
 
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_CUSTOM_MODE", "WINE_FULLSCREEN_FSR_CUSTOM_MODE" )) &&
-        sscanf( e, "%ux%u", &width, &height ) == 2)
+        sscanf( e, "%u%*[xX]%u", &width, &height ) == 2)
     {
         options->custom = TRUE;
         options->custom_size.cx = width;
