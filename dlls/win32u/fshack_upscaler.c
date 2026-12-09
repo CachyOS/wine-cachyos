@@ -845,6 +845,18 @@ VkFormat fs_hack_upscaler_view_format( VkFormat format )
     return srgb_to_unorm( format );
 }
 
+BOOL fs_hack_upscaler_supports_color_space( VkColorSpaceKHR color_space )
+{
+    if (!fs_hack_upscaler_enabled()) return FALSE;
+
+    switch (color_space)
+    {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return TRUE;
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: return TRUE;
+    default: return FALSE;
+    }
+}
+
 BOOL fs_hack_upscaler_fp16_needs_ext( struct vulkan_physical_device *physical_device )
 {
     return physical_device->api_version < VK_API_VERSION_1_2 || physical_device->instance->api_version < VK_API_VERSION_1_2;
