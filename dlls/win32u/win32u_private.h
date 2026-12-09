@@ -203,7 +203,7 @@ extern BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_m
 extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
 extern BOOL get_global_gamma_ramp( void *data );
 extern BOOL set_global_gamma_ramp( void *data );
-extern BOOL fs_hack_is_fsr(BOOL *lite, float *sharpness);
+extern BOOL fs_hack_is_fsr(BOOL *lite, float *sharpness, BOOL *fp16);
 
 extern void fixup_device_id( const struct pci_id **pci_id );
 
