@@ -7,6 +7,8 @@ layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
 layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1) uniform writeonly image2D outImage;
 
+#include "fsr_color_space.h"
+
 layout(push_constant) uniform pushConstants {
     uvec2 c1;
     ivec2 extent;
@@ -18,7 +20,11 @@ layout(push_constant) uniform pushConstants {
 #define A_HALF 1
 #include "ffx_a.h"
 #define FSR_RCAS_H 1
-f16vec4 FsrRcasLoadH(i16vec2 p) { return f16vec4(texelFetch(texSampler, clamp(ivec2(p), ivec2(0), extent), 0)); }
+f16vec4 FsrRcasLoadH(i16vec2 p)
+{
+    vec4 color = texelFetch(texSampler, clamp(ivec2(p), ivec2(0), extent), 0);
+    return f16vec4(vec4(input_to_working(color.rgb), color.a));
+}
 void FsrRcasInputH(inout float16_t r, inout float16_t g, inout float16_t b) {}
 #include "ffx_fsr1.h"
 
@@ -40,7 +46,7 @@ void rcas(uvec2 pos)
         FsrRcasH(color.r, color.g, color.b, uvec2(pos - viewport.xy), con);
     }
 
-    imageStore(outImage, ivec2(pos), vec4(color, 1.0));
+    imageStore(outImage, ivec2(pos), vec4(working_to_output(vec3(color)), 1.0));
 }
 
 void main()

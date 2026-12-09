@@ -28,6 +28,7 @@
 #include "config.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -45,6 +46,12 @@ enum
     UPSCALER_MAX_PASSES = 2,
     EASU_GATHER_COUNT = 4,
     MAX_PASS_BARRIERS = 3,
+};
+
+enum color_space_constant_id
+{
+    CONSTANT_ID_INPUT_IS_SCRGB,
+    CONSTANT_ID_OUTPUT_IS_SCRGB,
 };
 
 static const uint32_t WORKGROUP_TILE_SIZE = 16;
@@ -101,6 +108,26 @@ struct rcas_constants
     uint32_t viewport[4];
 };
 
+struct color_space_constants
+{
+    VkBool32 input_is_scrgb;
+    VkBool32 output_is_scrgb;
+};
+
+static const VkSpecializationMapEntry COLOR_SPACE_CONSTANT_ENTRIES[] =
+{
+    {
+        .constantID = CONSTANT_ID_INPUT_IS_SCRGB,
+        .offset = offsetof(struct color_space_constants, input_is_scrgb),
+        .size = sizeof(VkBool32),
+    },
+    {
+        .constantID = CONSTANT_ID_OUTPUT_IS_SCRGB,
+        .offset = offsetof(struct color_space_constants, output_is_scrgb),
+        .size = sizeof(VkBool32),
+    },
+};
+
 struct upscaler_pipeline
 {
     VkPipelineLayout layout;
@@ -125,6 +152,7 @@ struct fs_hack_upscaler
     enum fs_hack_upscaler_type type;
     enum shader_precision precision;
     enum upscaler_scale scale;
+    VkColorSpaceKHR color_space;
     int sharpness;
     VkExtent2D user_extent;
     VkExtent2D host_extent;
@@ -198,6 +226,25 @@ static enum upscaler_scale get_scale( VkExtent2D user_extent, VkExtent2D host_ex
     if (user_extent.width == host_extent.width && user_extent.height == host_extent.height)
         return UPSCALER_SCALE_NATIVE;
     return UPSCALER_SCALE_UP;
+}
+
+static BOOL is_scrgb( VkColorSpaceKHR color_space )
+{
+    return color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
+}
+
+static struct color_space_constants make_color_space_constants( const struct fs_hack_upscaler *upscaler,
+                                                                enum fsr_pass pass )
+{
+    BOOL scrgb = is_scrgb( upscaler->color_space );
+    BOOL reads_user_image = pass == FSR_PASS_EASU || upscaler->scale == UPSCALER_SCALE_NATIVE;
+    BOOL writes_host_image = pass == FSR_PASS_RCAS;
+
+    return (struct color_space_constants)
+    {
+        .input_is_scrgb = scrgb && reads_user_image,
+        .output_is_scrgb = scrgb && writes_host_image,
+    };
 }
 
 static struct shader_code select_easu_shader( enum fs_hack_upscaler_type type, enum shader_precision precision )
@@ -323,7 +370,7 @@ static BOOL find_device_local_type( const VkPhysicalDeviceMemoryProperties *prop
 }
 
 static VkResult create_compute_pipeline( struct vulkan_device *device, VkShaderModule module, VkPipelineLayout layout,
-                                         VkPipeline *pipeline )
+                                         const VkSpecializationInfo *specialization, VkPipeline *pipeline )
 {
     VkComputePipelineCreateInfo pipeline_info =
     {
@@ -334,6 +381,7 @@ static VkResult create_compute_pipeline( struct vulkan_device *device, VkShaderM
             .stage = VK_SHADER_STAGE_COMPUTE_BIT,
             .module = module,
             .pName = "main",
+            .pSpecializationInfo = specialization,
         },
         .layout = layout,
         .basePipelineHandle = VK_NULL_HANDLE,
@@ -347,9 +395,18 @@ static VkResult create_compute_pipeline( struct vulkan_device *device, VkShaderM
 }
 
 static VkResult create_pipeline( struct fs_hack_upscaler *upscaler, struct shader_code shader, uint32_t push_size,
-                                 struct upscaler_pipeline *pipeline )
+                                 enum fsr_pass pass )
 {
     struct vulkan_device *device = upscaler->device;
+    struct upscaler_pipeline *pipeline = &upscaler->pipelines[pass];
+    struct color_space_constants constants = make_color_space_constants( upscaler, pass );
+    VkSpecializationInfo specialization =
+    {
+        .mapEntryCount = ARRAY_SIZE(COLOR_SPACE_CONSTANT_ENTRIES),
+        .pMapEntries = COLOR_SPACE_CONSTANT_ENTRIES,
+        .dataSize = sizeof(constants),
+        .pData = &constants,
+    };
     VkPushConstantRange push_range =
     {
         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -385,7 +442,7 @@ static VkResult create_pipeline( struct fs_hack_upscaler *upscaler, struct shade
         return res;
     }
 
-    res = create_compute_pipeline( device, module, pipeline->layout, &pipeline->pipeline );
+    res = create_compute_pipeline( device, module, pipeline->layout, &specialization, &pipeline->pipeline );
     device->p_vkDestroyShaderModule( device->host.device, module, NULL );
     return res;
 }
@@ -597,7 +654,7 @@ static VkResult fsr_init_upscale( struct fs_hack_upscaler *upscaler )
     uint32_t i;
 
     if ((res = create_pipeline( upscaler, select_easu_shader( upscaler->type, upscaler->precision ),
-                                sizeof(struct easu_constants), &upscaler->pipelines[FSR_PASS_EASU] )))
+                                sizeof(struct easu_constants), FSR_PASS_EASU )))
         return res;
     if ((res = create_tmp_images( upscaler ))) return res;
 
@@ -621,7 +678,7 @@ static VkResult fsr_init( struct fs_hack_upscaler *upscaler )
     WARN( "Using %s FSR shaders\n", precision_name( upscaler->precision ) );
 
     if ((res = create_pipeline( upscaler, select_rcas_shader( upscaler->precision ), sizeof(struct rcas_constants),
-                                &upscaler->pipelines[FSR_PASS_RCAS] )))
+                                FSR_PASS_RCAS )))
         return res;
 
     switch (upscaler->scale)
@@ -853,6 +910,7 @@ BOOL fs_hack_upscaler_supports_color_space( VkColorSpaceKHR color_space )
     {
     case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return TRUE;
     case VK_COLOR_SPACE_HDR10_ST2084_EXT: return TRUE;
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return TRUE;
     default: return FALSE;
     }
 }
@@ -909,6 +967,7 @@ VkResult fs_hack_upscaler_create( struct vulkan_device *device, const struct fs_
         .type = options->type,
         .precision = fs_hack_upscaler_fp16( device->physical_device ) ? SHADER_PRECISION_FP16 : SHADER_PRECISION_FP32,
         .scale = get_scale( desc->user_extent, desc->host_extent ),
+        .color_space = desc->color_space,
         .sharpness = options->sharpness,
         .user_extent = desc->user_extent,
         .host_extent = desc->host_extent,
