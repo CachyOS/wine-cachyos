@@ -30,6 +30,7 @@
 struct audio_session {
     GUID guid;
     struct list clients;
+    struct list notifications; /* struct session_notification, sessions_lock */
 
     IMMDevice *device;
 
@@ -74,11 +75,11 @@ struct audio_client {
     float *vols;
     UINT32 channel_count;
     stream_handle stream;
-
-    HANDLE timer_thread;
+    AUDIO_STREAM_CATEGORY category;
 
     struct audio_session *session;
     struct audio_session_wrapper *session_wrapper;
+    BOOL disconnected; /* sessions_lock: already reported to its session */
 
     struct list entry;
     char *device_name;
@@ -88,7 +89,7 @@ extern HRESULT MMDevEnum_Create(REFIID riid, void **ppv);
 extern void MMDevEnum_Free(void);
 
 typedef struct _DriverFuncs {
-    HMODULE module;
+    unixlib_module_t module;
     unixlib_handle_t module_unixlib;
     WCHAR module_name[64];
 
@@ -128,9 +129,9 @@ extern HRESULT SpatialAudioClient_Create(IMMDevice *device, ISpatialAudioClient 
 extern BOOL get_device_name_from_guid( const GUID *guid, char **name, EDataFlow *flow );
 extern HRESULT load_devices_from_reg(void);
 extern HRESULT load_driver_devices(EDataFlow flow);
-
-extern void main_loop_stop(void);
+extern void start_device_update_thread(void);
 
 extern const WCHAR drv_keyW[];
 
 extern HRESULT get_audio_sessions(IMMDevice *device, GUID **ret, int *ret_count);
+extern void notify_session_disconnects(void);

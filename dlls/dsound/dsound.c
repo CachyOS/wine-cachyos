@@ -283,6 +283,9 @@ static HRESULT DirectSoundDevice_Initialize(DirectSoundDevice ** ppDevice, LPCGU
 
     device->mmdevice = mmdevice;
     device->guid = devGUID;
+    if (IsEqualGUID(lpcGUID, &DSDEVID_DefaultPlayback) ||
+            IsEqualGUID(lpcGUID, &DSDEVID_DefaultVoicePlayback))
+        device->default_guid = *lpcGUID;
     device->sleepev = CreateEventW(0, 0, 0, 0);
     device->buflen = ds_hel_buflen;
 
