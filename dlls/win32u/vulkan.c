@@ -1458,6 +1458,13 @@ static void init_device_queues( struct vulkan_device *device, const VkDeviceQueu
     device->queue_count += create_info->queueCount;
 }
 
+/* Whether shaderFloat16 has to come from VK_KHR_shader_float16_int8, because the instance or the
+ * device is older than Vulkan 1.2 (DXVK-Sarek creates a Vulkan 1.1 instance for example). */
+static BOOL fs_hack_fsr_fp16_needs_ext( struct vulkan_physical_device *physical_device )
+{
+    return physical_device->api_version < VK_API_VERSION_1_2 || physical_device->instance->api_version < VK_API_VERSION_1_2;
+}
+
 /* Whether the half precision FSR shaders can be used. They need shaderFloat16 and shaderInt16, which
  * are enabled on the device when this returns TRUE. */
 static BOOL fs_hack_fsr_fp16( struct vulkan_physical_device *physical_device )
@@ -1469,8 +1476,9 @@ static BOOL fs_hack_fsr_fp16( struct vulkan_physical_device *physical_device )
 
     if (!fs_hack_is_fsr( NULL, NULL, &fp16 ) || !fp16) return FALSE;
 
-    /* shaderFloat16 is core since Vulkan 1.2, require it to avoid depending on VK_KHR_shader_float16_int8 */
-    if (physical_device->api_version < VK_API_VERSION_1_2 || instance->api_version < VK_API_VERSION_1_2) return FALSE;
+    /* vkGetPhysicalDeviceFeatures2 is core since Vulkan 1.1, shaderFloat16 since Vulkan 1.2 */
+    if (physical_device->api_version < VK_API_VERSION_1_1 || instance->api_version < VK_API_VERSION_1_1) return FALSE;
+    if (fs_hack_fsr_fp16_needs_ext( physical_device ) && !physical_device->extensions.has_VK_KHR_shader_float16_int8) return FALSE;
     if (!instance->p_vkGetPhysicalDeviceFeatures2) return FALSE;
 
     instance->p_vkGetPhysicalDeviceFeatures2( physical_device->host.physical_device, &features );
@@ -1539,6 +1547,7 @@ static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, 
 
             if (features2) features2->features.shaderInt16 = VK_TRUE;
             if (create_info->pEnabledFeatures == &features) features.shaderInt16 = VK_TRUE;
+            if (fs_hack_fsr_fp16_needs_ext( physical_device )) device->extensions.has_VK_KHR_shader_float16_int8 = 1;
 
             /* the chain may not hold both of these, use whichever the application provided */
             if ((vulkan12 = (void *)find_next_struct( (const void *)create_info, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES )))
