@@ -45,6 +45,7 @@ struct fs_hack_upscaler_desc
 extern BOOL fs_hack_upscaler_enabled(void);
 extern BOOL fs_hack_upscaler_native(void);
 extern VkFormat fs_hack_upscaler_view_format( VkFormat format );
+extern BOOL fs_hack_upscaler_supports_color_space( VkColorSpaceKHR color_space );
 extern BOOL fs_hack_upscaler_fp16_needs_ext( struct vulkan_physical_device *physical_device );
 extern BOOL fs_hack_upscaler_fp16( struct vulkan_physical_device *physical_device );
 extern VkResult fs_hack_upscaler_create( struct vulkan_device *device, const struct fs_hack_upscaler_desc *desc,

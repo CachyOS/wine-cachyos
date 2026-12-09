@@ -194,7 +194,9 @@ struct swapchain
 
     /* fs hack data below */
     UINT fshack_dpi;
+    BOOL fshack_supported; /* the hack can present this swapchain's color space and format */
     VkExtent2D host_extents;
+    VkFormat host_format;
     VkCommandPool *cmd_pools; /* VkCommandPool[device->queue_count] */
     VkDeviceMemory user_image_memory;
     uint32_t n_images;
@@ -2900,7 +2902,7 @@ static VkResult init_blit_images( struct vulkan_device *device, struct swapchain
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = hack->swapchain_image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = VK_FORMAT_B8G8R8A8_UNORM;
+        viewInfo.format = swapchain->host_format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         viewInfo.subresourceRange.baseMipLevel = 0;
         viewInfo.subresourceRange.levelCount = 1;
@@ -3197,6 +3199,38 @@ static VkExtent2D get_fshack_host_extent( struct surface *surface, const VkSurfa
     return extent;
 }
 
+/* HDR is only presented through an upscaler, as the blit shader encodes its output to sRGB. */
+static BOOL fshack_supports_swapchain( struct vulkan_physical_device *physical_device,
+                                       const VkSwapchainCreateInfoKHR *create_info )
+{
+    struct vulkan_instance *instance = physical_device->instance;
+    VkImageFormatProperties properties;
+
+    if (create_info->imageColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return TRUE;
+    if (fs_hack_upscaler_supports_color_space( create_info->imageColorSpace ) &&
+        !instance->p_vkGetPhysicalDeviceImageFormatProperties( physical_device->host.physical_device,
+                                                               create_info->imageFormat, VK_IMAGE_TYPE_2D,
+                                                               VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_STORAGE_BIT,
+                                                               0, &properties ))
+        return TRUE;
+
+    TRACE( "Colorspace %u with format %u is presented without the fullscreen hack\n",
+           create_info->imageColorSpace, create_info->imageFormat );
+    return FALSE;
+}
+
+static UINT swapchain_get_fshack_dpi( struct swapchain *swapchain, struct surface *surface )
+{
+    return swapchain->fshack_supported ? surface_get_fshack_dpi( surface ) : 0;
+}
+
+/* HDR keeps the application format, so the hack does not change its encoding. */
+static VkFormat get_fshack_host_format( const VkSwapchainCreateInfoKHR *create_info )
+{
+    if (create_info->imageColorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) return VK_FORMAT_B8G8R8A8_UNORM;
+    return create_info->imageFormat;
+}
+
 static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwapchainCreateInfoKHR *create_info,
                                              const VkAllocationCallbacks *allocator, VkSwapchainKHR *ret )
 {
@@ -3246,14 +3280,16 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
 
     if (!(swapchain = calloc( 1, sizeof(*swapchain) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-    if ((swapchain->fshack_dpi = surface_get_fshack_dpi( surface )))
+    swapchain->fshack_supported = fshack_supports_swapchain( physical_device, create_info );
+    if ((swapchain->fshack_dpi = swapchain_get_fshack_dpi( swapchain, surface )))
     {
         if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT))
             FIXME( "Swapchain does not support required VK_IMAGE_USAGE_STORAGE_BIT\n" );
 
         swapchain->host_extents = get_fshack_host_extent( surface, &capabilities );
         create_info_host.imageExtent = swapchain->host_extents;
-        create_info_host.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
+        swapchain->host_format = get_fshack_host_format( create_info );
+        create_info_host.imageFormat = swapchain->host_format;
         create_info_host.imageUsage = VK_IMAGE_USAGE_STORAGE_BIT;
 
         if (create_info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && create_info->imageFormat != VK_FORMAT_B8G8R8A8_SRGB)
@@ -3416,7 +3452,7 @@ static VkResult win32u_vkAcquireNextImage2KHR( VkDevice client_device, const VkA
     acquire_info_host.fence = fence ? fence->host.fence : 0;
     res = device->p_vkAcquireNextImage2KHR( device->host.device, &acquire_info_host, image_index );
 
-    if (!res && swapchain->fshack_dpi != surface_get_fshack_dpi( surface ))
+    if (!res && swapchain->fshack_dpi != swapchain_get_fshack_dpi( swapchain, surface ))
     {
         WARN( "window %p swapchain %p needs fullscreen hack VK_SUBOPTIMAL_KHR\n", surface->hwnd, swapchain );
         return VK_SUBOPTIMAL_KHR;
@@ -3448,7 +3484,7 @@ static VkResult win32u_vkAcquireNextImageKHR( VkDevice client_device, VkSwapchai
                                               semaphore ? semaphore->host.semaphore : 0, fence ? fence->host.fence : 0,
                                               image_index );
 
-    if (!res && swapchain->fshack_dpi != surface_get_fshack_dpi( surface ))
+    if (!res && swapchain->fshack_dpi != swapchain_get_fshack_dpi( swapchain, surface ))
     {
         WARN( "window %p swapchain %p needs fullscreen hack VK_SUBOPTIMAL_KHR\n", surface->hwnd, swapchain );
         return VK_SUBOPTIMAL_KHR;
