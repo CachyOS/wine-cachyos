@@ -37,6 +37,7 @@ struct fs_hack_upscaler_desc
 {
     VkExtent2D user_extent;
     VkExtent2D host_extent;
+    VkColorSpaceKHR color_space;
     VkFilter filter;
     uint32_t image_count;
     const struct fs_hack_upscaler_image *images;
