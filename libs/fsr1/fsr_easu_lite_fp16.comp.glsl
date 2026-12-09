@@ -7,6 +7,8 @@ layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
 layout(binding = 0) uniform sampler2D texSampler;
 layout(binding = 1) uniform writeonly image2D outImage;
 
+#include "fsr_color_space.h"
+
 #define A_GPU 1
 #define A_GLSL 1
 #define A_HALF 1
@@ -32,7 +34,7 @@ void easu(uvec2 pos)
 
     FsrEasuLiteH(color, pos, c1, c2, c3, c4);
 
-    imageStore(outImage, ivec2(pos), vec4(color, 1.0));
+    imageStore(outImage, ivec2(pos), vec4(input_to_working(vec3(color)), 1.0));
 }
 
 void main()
