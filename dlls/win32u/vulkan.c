@@ -3143,6 +3143,25 @@ static BOOL surface_get_fshack_dpi( struct surface *surface )
     return fshack_enabled && (dpi != raw || fs_hack_upscaler_native()) ? raw : 0;
 }
 
+/* Size of the host swapchain images the fullscreen hack draws to. When the surface size is undefined
+ * (Wayland), it is set by the swapchain extent, so use the client area in raw pixels. */
+static VkExtent2D get_fshack_host_extent( struct surface *surface, const VkSurfaceCapabilitiesKHR *capabilities )
+{
+    VkExtent2D extent = capabilities->minImageExtent;
+    RECT client_rect;
+
+    if (capabilities->currentExtent.width != 0xffffffff || capabilities->currentExtent.height != 0xffffffff)
+        return extent;
+    if (!get_surface_rect( surface->hwnd, &client_rect, NtUserGetWinMonitorDpi( surface->hwnd, MDT_WINE_RAW_DPI ) ))
+        return extent;
+
+    extent.width = max( client_rect.right - client_rect.left, capabilities->minImageExtent.width );
+    extent.height = max( client_rect.bottom - client_rect.top, capabilities->minImageExtent.height );
+    extent.width = min( extent.width, capabilities->maxImageExtent.width );
+    extent.height = min( extent.height, capabilities->maxImageExtent.height );
+    return extent;
+}
+
 static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwapchainCreateInfoKHR *create_info,
                                              const VkAllocationCallbacks *allocator, VkSwapchainKHR *ret )
 {
@@ -3197,8 +3216,8 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
         if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT))
             FIXME( "Swapchain does not support required VK_IMAGE_USAGE_STORAGE_BIT\n" );
 
-        swapchain->host_extents = capabilities.minImageExtent;
-        create_info_host.imageExtent = capabilities.minImageExtent;
+        swapchain->host_extents = get_fshack_host_extent( surface, &capabilities );
+        create_info_host.imageExtent = swapchain->host_extents;
         create_info_host.imageFormat = VK_FORMAT_B8G8R8A8_UNORM;
         create_info_host.imageUsage = VK_IMAGE_USAGE_STORAGE_BIT;
 
