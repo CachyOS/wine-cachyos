@@ -2330,94 +2330,79 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
     ctx->monitor_count++;
 }
 
-/* Return whether fsr should be used */
-BOOL fs_hack_is_fsr(BOOL *lite, float *sharpness, BOOL *fp16)
+static struct fs_hack_upscaler_options upscaler_options;
+
+/* WINE_FULLSCREEN_UPSCALER_* variables win over the older WINE_FULLSCREEN_FSR_* ones */
+static const char *get_upscaler_env( const char *name, const char *fsr_name )
 {
-    static int is_fsr = -1;
-    static int is_fsr_lite = 0;
-    static int is_fsr_fp16 = 1;
-    static int strength = 2;
-    if (is_fsr < 0)
-    {
-        const char *e = getenv("WINE_FULLSCREEN_FSR");
-        const char *v = getenv("WINE_FULLSCREEN_FSR_STRENGTH");
-        const char *h = getenv("WINE_FULLSCREEN_FSR_FP16");
-
-        is_fsr = e && strcmp(e, "0");
-        is_fsr_lite = e && !strcmp(e, "lite");
-        /* fp16 shaders are used when the device supports them, unless set to 0 */
-        is_fsr_fp16 = !h || strcmp(h, "0");
-        if (v) {
-            strength = atoi(v);
-        }
-        WARN("is_fsr: %s, is_lite = %s, is_fp16 = %s, sharpness: %2.4f\n",
-            is_fsr ? "TRUE" : "FALSE", is_fsr_lite ? "TRUE" : "FALSE", is_fsr_fp16 ? "TRUE" : "FALSE",
-            (float) strength / 10.0f);
-    }
-    if (lite) {
-        *lite = is_fsr_lite;
-    }
-    if (fp16) {
-        *fp16 = is_fsr_fp16;
-    }
-    if (sharpness) {
-        *sharpness = (float) strength / 10.0f;
-    }
-
-    return is_fsr;
+    const char *e = getenv( name );
+    return e ? e : getenv( fsr_name );
 }
 
-static BOOL get_fsr_single_mode( UINT *mode )
+static void init_upscaler_options(void)
 {
-    static int cached = -1;
-    const char *e;
-    if ( cached != -1 )
+    static const char *names[] =
     {
-        *mode = cached;
-        return TRUE;
+        [FS_HACK_UPSCALER_BLIT] = "blit",
+        [FS_HACK_UPSCALER_FSR] = "fsr",
+        [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
+    };
+    struct fs_hack_upscaler_options *options = &upscaler_options;
+    UINT i, width, height;
+    const char *e;
+
+    options->type = FS_HACK_UPSCALER_BLIT;
+    options->sharpness = 2;
+    options->fp16 = TRUE;
+    options->mode = -1;
+
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
+    {
+        for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcmp( e, names[i] )) break;
+        if (i < ARRAY_SIZE(names)) options->type = i;
+        else WARN( "unknown upscaler %s, using blit\n", debugstr_a(e) );
+    }
+    /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
+    else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
+        options->type = strcmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
+
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
+        options->sharpness = atoi( e );
+
+    /* half precision shaders are used when the device supports them, unless set to 0 */
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
+        options->fp16 = strcmp( e, "0" ) != 0;
+
+    /* the mode values index the fsr sizes in get_screen_sizes, an empty or 0 value sets no mode */
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_MODE", "WINE_FULLSCREEN_FSR_MODE" )) && *e && *e != '0')
+    {
+        if (!strcmp( e, "Ultra" ) || !strcmp( e, "ultra" )) options->mode = 3;
+        else if (!strcmp( e, "Quality" ) || !strcmp( e, "quality" )) options->mode = 2;
+        else if (!strcmp( e, "Balanced" ) || !strcmp( e, "balanced" )) options->mode = 1;
+        else if (!strcmp( e, "Performance" ) || !strcmp( e, "performance" )) options->mode = 0;
+        /* if the user mistyped the mode, use balanced */
+        else options->mode = 1;
     }
 
-    if ( (e = getenv("WINE_FULLSCREEN_FSR_MODE")) )
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_CUSTOM_MODE", "WINE_FULLSCREEN_FSR_CUSTOM_MODE" )) &&
+        sscanf( e, "%ux%u", &width, &height ) == 2)
     {
-        /* If empty or zero don't apply a mode */
-        if (*e == '\0' || *e == '0')
-            return FALSE;
-        /* The 'mode' values should be in sync with the order in 'fsr_ratios' */
-        if ( !strcmp(e, "Ultra") || !strcmp(e, "ultra") )                   cached = 3;
-        else if ( !strcmp(e, "Quality") || !strcmp(e, "quality") )          cached = 2;
-        else if ( !strcmp(e, "Balanced") || !strcmp(e, "balanced") )        cached = 1;
-        else if ( !strcmp(e, "Performance") || !strcmp(e, "performance") )  cached = 0;
-        /* If the user mistyped the mode, return 'balanced' */
-        else cached = 1;
-        *mode = cached;
-        WARN("found single mode: %d\n", cached);
-        return TRUE;
+        options->custom = TRUE;
+        options->custom_size.cx = width;
+        options->custom_size.cy = height;
     }
-    return FALSE;
+
+    WARN( "upscaler: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n", names[options->type],
+          options->sharpness, options->fp16 ? "TRUE" : "FALSE", options->mode,
+          options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
 }
 
-static BOOL get_fsr_custom_mode( SIZE *size )
+/* Return the fullscreen hack upscaler options, read once from the environment */
+const struct fs_hack_upscaler_options *fs_hack_get_upscaler_options(void)
 {
-    static LONG width = 0, height = 0;
-    const char *e;
-    if ( width && height )
-    {
-        size->cx = width;
-        size->cy = height;
-        return TRUE;
-    }
-    if ( (e = getenv("WINE_FULLSCREEN_FSR_CUSTOM_MODE")) )
-    {
-        const int n = sscanf(e, "%ux%u", &width, &height);
-        if ( n == 2 )
-        {
-            size->cx = width;
-            size->cy = height;
-            WARN("found custom size: %dx%d\n", size->cx, size->cy);
-            return TRUE;
-        }
-    }
-    return FALSE;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once( &once, init_upscaler_options );
+    return &upscaler_options;
 }
 
 static float get_fsr_h_ratio(SIZE devmode)
@@ -2529,18 +2514,20 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
 
     const char *env;
 
+    const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
     static SIZE fsr_sizes[4] = {0};
     SIZE fsr_custom_size = {0, 0};
-    UINT fsr_single_mode = 1;
-    const BOOL is_fsr = fs_hack_is_fsr(NULL, NULL, NULL);
-    const BOOL is_custom_mode = get_fsr_custom_mode( &fsr_custom_size );
-    const BOOL is_single_mode = get_fsr_single_mode( &fsr_single_mode );
+    const BOOL is_fsr = options->type != FS_HACK_UPSCALER_BLIT;
+    const BOOL is_custom_mode = options->custom;
+    const BOOL is_single_mode = options->mode >= 0;
 
     count = 1 + ARRAY_SIZE(default_sizes) + ARRAY_SIZE(lowres_sizes) + modes_count;
     count += ARRAY_SIZE(fsr_sizes);
     if (!(sizes = malloc( count * sizeof(*sizes) ))) return NULL;
 
     count = add_screen_size( sizes, 0, max_size );
+
+    if ( is_custom_mode ) fsr_custom_size = options->custom_size;
 
     if ( is_fsr )
     {
@@ -2551,7 +2538,7 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
             fsr_sizes[2] = get_fsr_size(max_size, 1.5f);   /* FSR Quality */
             fsr_sizes[3] = get_fsr_size(max_size, 1.3f);   /* FSR Ultra Quality */
         }
-        if ( !is_custom_mode && is_single_mode ) fsr_custom_size = fsr_sizes[fsr_single_mode];
+        if ( !is_custom_mode && is_single_mode ) fsr_custom_size = fsr_sizes[options->mode];
     }
 
     for (i = 0; i < ARRAY_SIZE(default_sizes); i++)

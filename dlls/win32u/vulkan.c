@@ -1436,10 +1436,10 @@ static BOOL fs_hack_fsr_fp16( struct vulkan_physical_device *physical_device )
 {
     VkPhysicalDeviceShaderFloat16Int8Features float16_int8 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
     VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &float16_int8};
+    const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
     struct vulkan_instance *instance = physical_device->instance;
-    BOOL fp16;
 
-    if (!fs_hack_is_fsr( NULL, NULL, &fp16 ) || !fp16) return FALSE;
+    if (options->type == FS_HACK_UPSCALER_BLIT || !options->fp16) return FALSE;
 
     /* vkGetPhysicalDeviceFeatures2 is core since Vulkan 1.1, shaderFloat16 since Vulkan 1.2 */
     if (physical_device->api_version < VK_API_VERSION_1_1 || instance->api_version < VK_API_VERSION_1_1) return FALSE;
@@ -3389,7 +3389,7 @@ static BOOL surface_get_fshack_dpi( struct surface *surface )
 {
     UINT dpi = NtUserGetDpiForWindow( surface->hwnd ), raw = NtUserGetWinMonitorDpi( surface->hwnd, MDT_RAW_DPI );
     /* with FSR the hack also runs at native resolution, to apply the rcas sharpening */
-    return fshack_enabled && (dpi != raw || fs_hack_is_fsr( NULL, NULL, NULL )) ? raw : 0;
+    return fshack_enabled && (dpi != raw || fs_hack_get_upscaler_options()->type != FS_HACK_UPSCALER_BLIT) ? raw : 0;
 }
 
 static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwapchainCreateInfoKHR *create_info,
@@ -3408,8 +3408,6 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
     VkSurfaceFormatKHR *formats;
     RECT client_rect;
     VkResult res;
-    BOOL lite;
-    float sharpness;
 
     if (!NtUserIsWindow( surface->hwnd ))
     {
@@ -3448,9 +3446,9 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
         if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT))
             FIXME( "Swapchain does not support required VK_IMAGE_USAGE_STORAGE_BIT\n" );
 
-        swapchain->upscaler.is_fsr = fs_hack_is_fsr(&lite, &sharpness, NULL);
-        swapchain->upscaler.fsr.lite = lite;
-        swapchain->upscaler.fsr.sharpness = sharpness;
+        swapchain->upscaler.is_fsr = fs_hack_get_upscaler_options()->type != FS_HACK_UPSCALER_BLIT;
+        swapchain->upscaler.fsr.lite = fs_hack_get_upscaler_options()->type == FS_HACK_UPSCALER_FSR_LITE;
+        swapchain->upscaler.fsr.sharpness = fs_hack_get_upscaler_options()->sharpness / 10.0f;
         swapchain->upscaler.fsr.fp16 = swapchain->upscaler.is_fsr && fs_hack_fsr_fp16( physical_device );
         if (swapchain->upscaler.is_fsr) WARN( "Using %s FSR shaders\n", swapchain->upscaler.fsr.fp16 ? "fp16" : "fp32" );
         swapchain->host_extents = capabilities.minImageExtent;

@@ -203,7 +203,26 @@ extern BOOL get_gpu_info_from_uuid( const GUID *uuid, LUID *luid, UINT32 *node_m
 extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
 extern BOOL get_global_gamma_ramp( void *data );
 extern BOOL set_global_gamma_ramp( void *data );
-extern BOOL fs_hack_is_fsr(BOOL *lite, float *sharpness, BOOL *fp16);
+
+/* fullscreen hack upscaler, selected with WINE_FULLSCREEN_UPSCALER */
+enum fs_hack_upscaler_type
+{
+    FS_HACK_UPSCALER_BLIT,
+    FS_HACK_UPSCALER_FSR,
+    FS_HACK_UPSCALER_FSR_LITE,
+};
+
+struct fs_hack_upscaler_options
+{
+    enum fs_hack_upscaler_type type;
+    int sharpness;      /* 0 to 20, 0 is the sharpest */
+    BOOL fp16;          /* use the half precision shaders when the device supports them */
+    int mode;           /* index of the mode size to report, -1 for none */
+    BOOL custom;        /* report custom_size as a mode */
+    SIZE custom_size;
+};
+
+extern const struct fs_hack_upscaler_options *fs_hack_get_upscaler_options(void);
 
 extern void fixup_device_id( const struct pci_id **pci_id );
 
