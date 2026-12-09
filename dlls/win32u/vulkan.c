@@ -1458,6 +1458,25 @@ static void init_device_queues( struct vulkan_device *device, const VkDeviceQueu
     device->queue_count += create_info->queueCount;
 }
 
+/* Whether the half precision FSR shaders can be used. They need shaderFloat16 and shaderInt16, which
+ * are enabled on the device when this returns TRUE. */
+static BOOL fs_hack_fsr_fp16( struct vulkan_physical_device *physical_device )
+{
+    VkPhysicalDeviceShaderFloat16Int8Features float16_int8 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &float16_int8};
+    struct vulkan_instance *instance = physical_device->instance;
+    BOOL fp16;
+
+    if (!fs_hack_is_fsr( NULL, NULL, &fp16 ) || !fp16) return FALSE;
+
+    /* shaderFloat16 is core since Vulkan 1.2, require it to avoid depending on VK_KHR_shader_float16_int8 */
+    if (physical_device->api_version < VK_API_VERSION_1_2 || instance->api_version < VK_API_VERSION_1_2) return FALSE;
+    if (!instance->p_vkGetPhysicalDeviceFeatures2) return FALSE;
+
+    instance->p_vkGetPhysicalDeviceFeatures2( physical_device->host.physical_device, &features );
+    return float16_int8.shaderFloat16 && features.features.shaderInt16;
+}
+
 static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, const VkDeviceCreateInfo *client_create_info,
                                        const VkAllocationCallbacks *allocator, VkDevice *client_device_ptr )
 {
@@ -1510,6 +1529,35 @@ static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, 
         {
             features.shaderStorageImageWriteWithoutFormat = VK_TRUE;
             create_info->pEnabledFeatures = &features;
+        }
+
+        /* Enable shaderFloat16 and shaderInt16 for the fp16 FSR shaders */
+        if (fs_hack_fsr_fp16( physical_device ))
+        {
+            VkPhysicalDeviceShaderFloat16Int8Features *float16_int8;
+            VkPhysicalDeviceVulkan12Features *vulkan12;
+
+            if (features2) features2->features.shaderInt16 = VK_TRUE;
+            if (create_info->pEnabledFeatures == &features) features.shaderInt16 = VK_TRUE;
+
+            /* the chain may not hold both of these, use whichever the application provided */
+            if ((vulkan12 = (void *)find_next_struct( (const void *)create_info, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES )))
+                vulkan12->shaderFloat16 = VK_TRUE;
+            else if ((float16_int8 = (void *)find_next_struct( (const void *)create_info, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES )))
+                float16_int8->shaderFloat16 = VK_TRUE;
+            else
+            {
+                if (!(float16_int8 = mem_alloc( &pool, sizeof(*float16_int8) )))
+                {
+                    res = VK_ERROR_OUT_OF_HOST_MEMORY;
+                    goto failed;
+                }
+                float16_int8->sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+                float16_int8->pNext = (void *)create_info->pNext;
+                float16_int8->shaderFloat16 = VK_TRUE;
+                float16_int8->shaderInt8 = VK_FALSE;
+                create_info->pNext = float16_int8;
+            }
         }
 }
 
@@ -2959,20 +3007,34 @@ static VkResult init_compute_state( struct vulkan_device *device, struct swapcha
 
     if (swapchain->upscaler.is_fsr)
     {
-        if (swapchain->upscaler.fsr.lite) {
-            if ((res = create_pipeline( device, swapchain, fsr_easu_lite_comp_spv, sizeof(fsr_easu_lite_comp_spv),
-                                        16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline )))
+        if (swapchain->upscaler.fsr.fp16)
+        {
+            if (swapchain->upscaler.fsr.lite)
+                res = create_pipeline( device, swapchain, fsr_easu_lite_fp16_comp_spv, sizeof(fsr_easu_lite_fp16_comp_spv),
+                                       16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline );
+            else
+                res = create_pipeline( device, swapchain, fsr_easu_fp16_comp_spv, sizeof(fsr_easu_fp16_comp_spv),
+                                       16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline );
+            if (res) goto fail;
+
+            if ((res = create_pipeline( device, swapchain, fsr_rcas_fp16_comp_spv, sizeof(fsr_rcas_fp16_comp_spv),
+                                        8 * sizeof(uint32_t) /* uvec4 + ivec4 */, &swapchain->fsr_rcas_pipeline )))
                 goto fail;
         }
         else
         {
-            if ((res = create_pipeline( device, swapchain, fsr_easu_comp_spv, sizeof(fsr_easu_comp_spv),
-                                        16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline )))
+            if (swapchain->upscaler.fsr.lite)
+                res = create_pipeline( device, swapchain, fsr_easu_lite_comp_spv, sizeof(fsr_easu_lite_comp_spv),
+                                       16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline );
+            else
+                res = create_pipeline( device, swapchain, fsr_easu_comp_spv, sizeof(fsr_easu_comp_spv),
+                                       16 * sizeof(uint32_t) /* 4 * uvec4 */, &swapchain->fsr_easu_pipeline );
+            if (res) goto fail;
+
+            if ((res = create_pipeline( device, swapchain, fsr_rcas_comp_spv, sizeof(fsr_rcas_comp_spv),
+                                        8 * sizeof(uint32_t) /* uvec4 + ivec4 */, &swapchain->fsr_rcas_pipeline )))
                 goto fail;
         }
-        if ((res = create_pipeline( device, swapchain, fsr_rcas_comp_spv, sizeof(fsr_rcas_comp_spv),
-                                    8 * sizeof(uint32_t) /* uvec4 + ivec4 */, &swapchain->fsr_rcas_pipeline )))
-            goto fail;
 
         /* create intermediate fsr images */
         for (i = 0; i < swapchain->n_images; ++i)
@@ -3399,9 +3461,11 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
         if (!(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_STORAGE_BIT))
             FIXME( "Swapchain does not support required VK_IMAGE_USAGE_STORAGE_BIT\n" );
 
-        swapchain->upscaler.is_fsr = fs_hack_is_fsr(&lite, &sharpness);
+        swapchain->upscaler.is_fsr = fs_hack_is_fsr(&lite, &sharpness, NULL);
         swapchain->upscaler.fsr.lite = lite;
         swapchain->upscaler.fsr.sharpness = sharpness;
+        swapchain->upscaler.fsr.fp16 = swapchain->upscaler.is_fsr && fs_hack_fsr_fp16( physical_device );
+        if (swapchain->upscaler.is_fsr) WARN( "Using %s FSR shaders\n", swapchain->upscaler.fsr.fp16 ? "fp16" : "fp32" );
         swapchain->host_extents = capabilities.minImageExtent;
         create_info_host.imageExtent = capabilities.minImageExtent;
         create_info_host.imageFormat = swapchain->upscaler.is_fsr ? VK_FORMAT_B8G8R8A8_SRGB: VK_FORMAT_B8G8R8A8_UNORM;
