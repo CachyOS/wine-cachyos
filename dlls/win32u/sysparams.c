@@ -2374,7 +2374,7 @@ static void init_upscaler_options(void)
 
     /* half precision shaders are used when the device supports them, unless set to 0 */
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
-        options->fp16 = strcmp( e, "0" ) != 0;
+        options->fp16 = !!strcmp( e, "0" );
 
     /* the mode values index the fsr sizes in get_screen_sizes, an empty or 0 value sets no mode */
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_MODE", "WINE_FULLSCREEN_FSR_MODE" )) && *e && *e != '0')
