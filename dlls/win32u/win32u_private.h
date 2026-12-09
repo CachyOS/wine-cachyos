@@ -214,6 +214,7 @@ enum fs_hack_upscaler_type
 
 struct fs_hack_upscaler_options
 {
+    BOOL initialized;   /* the environment has been read */
     enum fs_hack_upscaler_type type;
     int sharpness;      /* 0 to 20, 0 is the sharpest */
     BOOL fp16;          /* use the half precision shaders when the device supports them */

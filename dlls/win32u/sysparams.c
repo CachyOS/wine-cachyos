@@ -2352,6 +2352,8 @@ static void init_upscaler_options(void)
     UINT i, width, height;
     const char *e;
 
+    if (options->initialized) return;
+
     options->type = FS_HACK_UPSCALER_BLIT;
     options->sharpness = 2;
     options->fp16 = TRUE;
@@ -2396,13 +2398,14 @@ static void init_upscaler_options(void)
     WARN( "upscaler: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n", names[options->type],
           options->sharpness, options->fp16 ? "TRUE" : "FALSE", options->mode,
           options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
+
+    options->initialized = TRUE;
 }
 
 /* Return the fullscreen hack upscaler options, read once from the environment */
 const struct fs_hack_upscaler_options *fs_hack_get_upscaler_options(void)
 {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once( &once, init_upscaler_options );
+    init_upscaler_options();
     return &upscaler_options;
 }
 
