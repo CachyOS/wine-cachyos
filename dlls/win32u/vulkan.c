@@ -3100,7 +3100,8 @@ static VkResult init_fs_hack_images( struct vulkan_device *device, struct swapch
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = swapchain->fs_hack_images[i].user_image;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = fs_hack_upscaler_enabled() ? fs_hack_upscaler_view_format( createinfo->imageFormat ) : VK_FORMAT_B8G8R8A8_SRGB;
+        viewInfo.format = fs_hack_upscaler_enabled() ? fs_hack_upscaler_view_format( createinfo->imageFormat )
+                                                     : fs_hack_blit_view_format( createinfo->imageFormat );
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         viewInfo.subresourceRange.baseMipLevel = 0;
         viewInfo.subresourceRange.levelCount = 1;
