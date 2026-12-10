@@ -8,57 +8,6 @@
 
 #include <stdint.h>
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-#define A_GPU 1
-#define A_GLSL 1
-//#include "ffx_a.h"
-#define FSR_EASU_F 1
-AF4 FsrEasuRF(AF2 p){return AF4(textureGather(texSampler, p, 0));}
-AF4 FsrEasuGF(AF2 p){return AF4(textureGather(texSampler, p, 1));}
-AF4 FsrEasuBF(AF2 p){return AF4(textureGather(texSampler, p, 2));}
-//#include "ffx_fsr1.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec4 c1, c2, c3, c4;
-};
-
-
-void easu(uvec2 pos)
-{
-    vec3 color;
-
-    if (any(greaterThanEqual(pos, c4.zw)))
-        return;
-
-    FsrEasuF(color, pos, c1, c2, c3, c4);
-
-    imageStore(outImage, ivec2(pos), vec4(input_to_working(color), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    easu(pos);
-    pos.x += 8u;
-    easu(pos);
-    pos.y += 8u;
-    easu(pos);
-    pos.x -= 8u;
-    easu(pos);
-}
-*/
 const uint32_t fsr_easu_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x0000451e,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000038,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,
@@ -1919,59 +1868,6 @@ const uint32_t fsr_easu_comp_spv[] = {
     0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-#define A_GPU 1
-#define A_GLSL 1
-#define A_HALF 1
-//#include "ffx_a.h"
-#define FSR_EASU_H 1
-f16vec4 FsrEasuRH(vec2 p){return f16vec4(textureGather(texSampler, p, 0));}
-f16vec4 FsrEasuGH(vec2 p){return f16vec4(textureGather(texSampler, p, 1));}
-f16vec4 FsrEasuBH(vec2 p){return f16vec4(textureGather(texSampler, p, 2));}
-//#include "ffx_fsr1.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec4 c1, c2, c3, c4;
-};
-
-
-void easu(uvec2 pos)
-{
-    f16vec3 color;
-
-    if (any(greaterThanEqual(pos, c4.zw)))
-        return;
-
-    FsrEasuH(color, pos, c1, c2, c3, c4);
-
-    imageStore(outImage, ivec2(pos), vec4(input_to_working(vec3(color)), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    easu(pos);
-    pos.x += 8u;
-    easu(pos);
-    pos.y += 8u;
-    easu(pos);
-    pos.x -= 8u;
-    easu(pos);
-}
-*/
 const uint32_t fsr_easu_fp16_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x0000295c,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000009,0x00020011,0x00000016,0x00020011,0x00000038,0x0006000b,0x00000001,0x4c534c47,
@@ -3388,58 +3284,6 @@ const uint32_t fsr_easu_fp16_comp_spv[] = {
     0x00001f17,0x000200f9,0x00001f18,0x000200f8,0x00001f18,0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-#define A_GPU 1
-#define A_GLSL 1
-//#include "ffx_a.h"
-#define FSR_EASU_F 1
-vec4 FsrEasuRF(vec2 p){return vec4(textureGather(texSampler, p, 0));}
-vec4 FsrEasuGF(vec2 p){return vec4(textureGather(texSampler, p, 1));}
-vec4 FsrEasuBF(vec2 p){return vec4(textureGather(texSampler, p, 2));}
-vec3 FsrEasuSampleF(vec2 p){return vec3(textureLod(texSampler, p, 0).xyz);}
-//#include "ffx_fsr1_lite.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec4 c1, c2, c3, c4;
-};
-
-
-void easu(uvec2 pos)
-{
-    vec3 color;
-
-    if (any(greaterThanEqual(pos, c4.zw)))
-        return;
-
-    FsrEasuLiteF(color, pos, c1, c2, c3, c4);
-
-    imageStore(outImage, ivec2(pos), vec4(input_to_working(color), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    easu(pos);
-    pos.x += 8u;
-    easu(pos);
-    pos.y += 8u;
-    easu(pos);
-    pos.x -= 8u;
-    easu(pos);
-}
-*/
 const uint32_t fsr_easu_lite_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x00002c33,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000038,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,
@@ -5040,60 +4884,6 @@ const uint32_t fsr_easu_lite_comp_spv[] = {
     0x00001e89,0x00001e8f,0x000200f9,0x00001e90,0x000200f8,0x00001e90,0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-#define A_GPU 1
-#define A_GLSL 1
-#define A_HALF 1
-//#include "ffx_a.h"
-#define FSR_EASU_H 1
-f16vec4 FsrEasuRH(vec2 p){return f16vec4(textureGather(texSampler, p, 0));}
-f16vec4 FsrEasuGH(vec2 p){return f16vec4(textureGather(texSampler, p, 1));}
-f16vec4 FsrEasuBH(vec2 p){return f16vec4(textureGather(texSampler, p, 2));}
-f16vec3 FsrEasuSampleH(vec2 p){return f16vec3(textureLod(texSampler, p, 0).xyz);}
-//#include "ffx_fsr1_lite.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec4 c1, c2, c3, c4;
-};
-
-
-void easu(uvec2 pos)
-{
-    f16vec3 color;
-
-    if (any(greaterThanEqual(pos, c4.zw)))
-        return;
-
-    FsrEasuLiteH(color, pos, c1, c2, c3, c4);
-
-    imageStore(outImage, ivec2(pos), vec4(input_to_working(vec3(color)), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    easu(pos);
-    pos.x += 8u;
-    easu(pos);
-    pos.y += 8u;
-    easu(pos);
-    pos.x -= 8u;
-    easu(pos);
-}
-*/
 const uint32_t fsr_easu_lite_fp16_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x0000202f,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000009,0x00020011,0x00000038,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,
@@ -6293,67 +6083,6 @@ const uint32_t fsr_easu_lite_fp16_comp_spv[] = {
     0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec2 c1;
-    ivec2 extent;
-    ivec4 viewport;
-};
-
-#define A_GPU 1
-#define A_GLSL 1
-//#include "ffx_a.h"
-#define FSR_RCAS_F 1
-vec4 FsrRcasLoadF(ivec2 p)
-{
-    vec4 color = texelFetch(texSampler, clamp(p, ivec2(0), extent), 0);
-    return vec4(input_to_working(color.rgb), color.a);
-}
-void FsrRcasInputF(inout float r, inout float g, inout float b) {}
-//#include "ffx_fsr1.h"
-
-
-void rcas(uvec2 pos)
-{
-    vec3 color;
-
-    if (any(lessThan(pos, uvec2(viewport.xy))) ||
-        any(greaterThan(pos, uvec2(viewport.zw))))
-    {
-        color = vec3(0.0, 0.0, 0.0);
-    }
-    else
-    {
-        FsrRcasF(color.r, color.g, color.b, uvec2(pos - viewport.xy), c1.xyxx);
-    }
-
-    imageStore(outImage, ivec2(pos), vec4(working_to_output(color), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    rcas(pos);
-    pos.x += 8u;
-    rcas(pos);
-    pos.y += 8u;
-    rcas(pos);
-    pos.x -= 8u;
-    rcas(pos);
-}
-*/
 const uint32_t fsr_rcas_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x0000173d,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000038,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,
@@ -7139,72 +6868,6 @@ const uint32_t fsr_rcas_comp_spv[] = {
     0x00040063,0x000011a6,0x000011a8,0x000011ae,0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-#extension GL_GOOGLE_include_directive: require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-
-layout(local_size_x=64, local_size_y=1, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-//#include "fsr_color_space.h"
-
-layout(push_constant) uniform pushConstants {
-    uvec2 c1;
-    ivec2 extent;
-    ivec4 viewport;
-};
-
-#define A_GPU 1
-#define A_GLSL 1
-#define A_HALF 1
-//#include "ffx_a.h"
-#define FSR_RCAS_H 1
-f16vec4 FsrRcasLoadH(i16vec2 p)
-{
-    vec4 color = texelFetch(texSampler, clamp(ivec2(p), ivec2(0), extent), 0);
-    return f16vec4(vec4(input_to_working(color.rgb), color.a));
-}
-void FsrRcasInputH(inout float16_t r, inout float16_t g, inout float16_t b) {}
-//#include "ffx_fsr1.h"
-
-
-void rcas(uvec2 pos)
-{
-    f16vec3 color;
-
-    if (any(lessThan(pos, uvec2(viewport.xy))) ||
-        any(greaterThan(pos, uvec2(viewport.zw))))
-    {
-        color = f16vec3(0.0, 0.0, 0.0);
-    }
-    else
-    {
-        // the half precision path reads its sharpness packed as two halfs in con.y,
-        // build it from the fp32 value so both paths share the same push constants
-        uvec4 con = uvec4(c1.x, packHalf2x16(vec2(uintBitsToFloat(c1.x))), 0u, 0u);
-        FsrRcasH(color.r, color.g, color.b, uvec2(pos - viewport.xy), con);
-    }
-
-    imageStore(outImage, ivec2(pos), vec4(working_to_output(vec3(color)), 1.0));
-}
-
-void main()
-{
-    // each invocation does 4 pixels of a 16x16 tile, spread 8 pixels apart
-    uvec2 pos = ARmp8x8(gl_LocalInvocationID.x) + uvec2(gl_WorkGroupID.x << 4u, gl_WorkGroupID.y << 4u);
-
-    rcas(pos);
-    pos.x += 8u;
-    rcas(pos);
-    pos.y += 8u;
-    rcas(pos);
-    pos.x -= 8u;
-    rcas(pos);
-}
-*/
 const uint32_t fsr_rcas_fp16_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x000017a6,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000009,0x00020011,0x00000016,0x00020011,0x00000038,0x0006000b,0x00000001,0x4c534c47,
@@ -8092,28 +7755,6 @@ const uint32_t fsr_rcas_fp16_comp_spv[] = {
     0x00040063,0x00001204,0x00001206,0x0000120d,0x000100fd,0x00010038,
 };
 
-/*
-#version 460
-
-layout(local_size_x=16, local_size_y=16, local_size_z=1) in;
-
-layout(binding = 0) uniform sampler2D texSampler;
-layout(binding = 1) uniform writeonly image2D outImage;
-
-layout(push_constant) uniform pushConstants {
-    vec2 output_texel_size;
-    uvec2 output_size;
-};
-
-void main()
-{
-    uvec2 pos = gl_GlobalInvocationID.xy;
-    if (any(greaterThanEqual(pos, output_size))) return;
-
-    vec2 texcoord = (vec2(pos) + 0.5) * output_texel_size;
-    imageStore(outImage, ivec2(pos), vec4(textureLod(texSampler, texcoord, 0.0).rgb, 1.0));
-}
-*/
 const uint32_t bilinear_comp_spv[] = {
     0x07230203,0x00010000,0x000d000b,0x0000004f,0x00000000,0x00020011,0x00000001,0x00020011,
     0x00000038,0x0006000b,0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,

@@ -59,11 +59,6 @@ def generate_header(job, spv_file: str, header: typing.TextIO):
         print("The file {0} does not exist.".format(spv_file))
         exit(1)
 
-    header.write("/*\n")
-    with open(job.name + job.suffix) as job_file:
-        header.write(job_file.read().replace("#include", "//#include"))
-    header.write("*/\n")
-
     spv_size = os.path.getsize(spv_file)
     if spv_size % 4:
         print("File size is not aligned to 4 bytes, are we sure this is a spv file?")
