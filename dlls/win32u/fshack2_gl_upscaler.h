@@ -18,8 +18,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#ifndef __WINE_FSHACK_GL_UPSCALER_H
-#define __WINE_FSHACK_GL_UPSCALER_H
+#ifndef __WINE_FSHACK2_GL_UPSCALER_H
+#define __WINE_FSHACK2_GL_UPSCALER_H
 
 #include "wine/opengl_driver.h"
 
@@ -27,4 +27,4 @@ extern BOOL fs_hack_gl_upscaler_enabled(void);
 extern BOOL fs_hack_gl_upscaler_draw( const struct opengl_funcs *funcs, struct wgl_context *context, GLuint texture,
                                       SIZE src, SIZE dst );
 
-#endif /* __WINE_FSHACK_GL_UPSCALER_H */
+#endif /* __WINE_FSHACK2_GL_UPSCALER_H */
