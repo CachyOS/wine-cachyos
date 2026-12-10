@@ -55,5 +55,7 @@ extern VkResult fs_hack_upscaler_create( struct vulkan_device *device, const str
                                          struct fs_hack_upscaler **upscaler );
 extern VkResult fs_hack_upscaler_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, uint32_t index );
 extern void fs_hack_upscaler_destroy( struct fs_hack_upscaler *upscaler );
+extern void fs_hack_upscaler_init_device( struct vulkan_device *device );
+extern void fs_hack_upscaler_destroy_device( struct vulkan_device *device );
 
 #endif
