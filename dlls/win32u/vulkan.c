@@ -3258,10 +3258,6 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
         swapchain->host_format = get_fshack_host_format( create_info );
         create_info_host.imageFormat = swapchain->host_format;
         create_info_host.imageUsage = VK_IMAGE_USAGE_STORAGE_BIT;
-
-        if (create_info->imageFormat != VK_FORMAT_B8G8R8A8_UNORM && create_info->imageFormat != VK_FORMAT_B8G8R8A8_SRGB)
-            FIXME( "swapchain image format is not BGRA8 UNORM/SRGB. Things may go badly. %d\n",
-                   create_info_host.imageFormat );
     }
 
     /* check if the new colorspace works with the provided format */
