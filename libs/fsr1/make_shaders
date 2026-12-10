@@ -20,6 +20,7 @@ shader_compile_jobs = [
     ShaderJob(name="fsr_easu_lite_fp16"),
     ShaderJob(name="fsr_rcas"),
     ShaderJob(name="fsr_rcas_fp16"),
+    ShaderJob(name="bilinear"),
 ]
 
 win32u_path = "../../dlls/win32u"
