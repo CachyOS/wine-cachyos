@@ -31,7 +31,7 @@
 #define WIN32_NO_STATUS
 #include "win32u_private.h"
 #include "ntuser_private.h"
-#include "fshack_gl_upscaler.h"
+#include "fshack2_gl_upscaler.h"
 #include "fsr_glsl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wgl);

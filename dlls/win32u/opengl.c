@@ -35,7 +35,7 @@
 #include "ntuser_private.h"
 
 #include "wine/opengl_driver.h"
-#include "fshack_gl_upscaler.h"
+#include "fshack2_gl_upscaler.h"
 
 #include "dibdrv/dibdrv.h"
 
