@@ -1520,6 +1520,8 @@ static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, 
     ALL_VK_DEVICE_FUNCS
 #undef USE_VK_FUNC
 
+    if (fshack_enabled) fs_hack_upscaler_init_device( device );
+
     for (i = 0; i < create_info->queueCreateInfoCount; i++) init_device_queues( device, create_info->pQueueCreateInfos + i, client_device );
     instance->p_vkGetPhysicalDeviceQueueFamilyProperties( physical_device->host.physical_device, &props_count, device->queue_props );
 
@@ -1566,6 +1568,7 @@ static void win32u_vkDestroyDevice( VkDevice client_device, const VkAllocationCa
         free( op );
     }
 
+    fs_hack_upscaler_destroy_device( device );
     device->p_vkDestroyDevice( device->host.device, NULL /* pAllocator */ );
     for (i = 0; i < device->queue_count; i++)
         instance->p_remove_object( instance, &device->queues[i].obj );
