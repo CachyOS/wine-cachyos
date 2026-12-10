@@ -3376,7 +3376,8 @@ static VkResult win32u_vkCreateSwapchainKHR( VkDevice client_device, const VkSwa
             return res;
         }
 
-        if (fs_hack_upscaler_enabled() && (res = init_upscaler( device, swapchain, create_info->imageColorSpace )))
+        if (fs_hack_upscaler_needed( create_info->imageFormat ) &&
+            (res = init_upscaler( device, swapchain, create_info->imageColorSpace )))
         {
             ERR( "creating upscaler failed: %d\n", res );
             device->p_vkDestroySwapchainKHR( device->host.device, swapchain->obj.host.swapchain, NULL );
