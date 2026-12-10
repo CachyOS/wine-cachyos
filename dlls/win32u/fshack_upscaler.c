@@ -211,6 +211,19 @@ static VkFormat srgb_to_unorm( VkFormat format )
     }
 }
 
+static VkFormat unorm_to_srgb( VkFormat format )
+{
+    switch (format)
+    {
+    case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_R8G8B8A8_SRGB;
+    case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_B8G8R8A8_SRGB;
+    case VK_FORMAT_R8G8B8_UNORM: return VK_FORMAT_R8G8B8_SRGB;
+    case VK_FORMAT_B8G8R8_UNORM: return VK_FORMAT_B8G8R8_SRGB;
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    default: return format;
+    }
+}
+
 static const char *precision_name( enum shader_precision precision )
 {
     switch (precision)
@@ -900,6 +913,11 @@ BOOL fs_hack_upscaler_native(void)
 VkFormat fs_hack_upscaler_view_format( VkFormat format )
 {
     return srgb_to_unorm( format );
+}
+
+VkFormat fs_hack_blit_view_format( VkFormat format )
+{
+    return unorm_to_srgb( format );
 }
 
 BOOL fs_hack_upscaler_supports_color_space( VkColorSpaceKHR color_space )
