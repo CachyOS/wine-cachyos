@@ -35,6 +35,7 @@
 #include "ntuser_private.h"
 
 #include "wine/opengl_driver.h"
+#include "fshack_gl_upscaler.h"
 
 #include "dibdrv/dibdrv.h"
 
@@ -896,6 +897,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
     struct fs_hack_gl_state state = {0};
     LONG gamma_serial = 0;
     BOOL needs_gamma = get_float_gamma_ramp( gamma_ramp, &gamma_serial );
+    BOOL use_upscaler = fs_hack_gl_upscaler_enabled() && !ctx->integer_scaling;
 
     if (!(client = surface->base.client)) return;
     if (!NtUserGetClientRect( client->hwnd, &src, NtUserGetDpiForWindow( client->hwnd ) )) return;
@@ -928,7 +930,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
     /* the target default framebuffer should be swapped after. We are always presenting framebuffer's surface
      * front while the color attachment textures are swapped on framebuffer surface swap before blit. */
     funcs->p_glDrawBuffer( GL_BACK );
-    if (surface->base.read_fbo == surface->base.draw_fbo && !needs_gamma)
+    if (surface->base.read_fbo == surface->base.draw_fbo && !needs_gamma && !use_upscaler)
     {
         if (is_srgb_format( surface->internalformat ))
             funcs->p_glEnable( GL_FRAMEBUFFER_SRGB );
@@ -960,7 +962,9 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
             surface->last_gamma_serial = gamma_serial;
         }
 
-        funcs->p_glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
+        if (!use_upscaler || !fs_hack_gl_upscaler_draw( funcs, ctx, front_texture, (SIZE){ src.right, src.bottom },
+                                                        (SIZE){ dst.right, dst.bottom } ))
+            funcs->p_glDrawArrays( GL_TRIANGLE_STRIP, 0, 4 );
 
         for (int i = 0; i < ARRAY_SIZE(draw_state_handlers); i++)
             draw_state_handlers[i]( RESET, ctx, &state );
@@ -1078,6 +1082,8 @@ static BOOL needs_framebuffer_surface( HWND hwnd )
     LONG gamma_serial;
 
     if (!fshack_enabled) return FALSE;
+    /* some upscalers also run at native resolution, to apply their sharpening */
+    if (fs_hack_gl_upscaler_enabled()) return TRUE;
 
     if (xwayland_nv_cached == -1) xwayland_nv_cached = !!user_driver->pHasWindowManager( "xwayland_glx_nvidia" );
     if (xwayland_nv_cached)
@@ -2473,6 +2479,7 @@ static BOOL context_sync_drawables( struct wgl_context *context, HDC draw_hdc, H
                 /* Binding texture names without allocation is not allowed on core profile,
                  * so just allocate the reserved textures. */
                 funcs->p_glGenTextures( ARRAY_SIZE(context->share->framebuffer_textures), context->share->framebuffer_textures );
+                funcs->p_glGenTextures( 1, &context->share->upscaler_texture );
             }
             else
             {
@@ -2485,6 +2492,8 @@ static BOOL context_sync_drawables( struct wgl_context *context, HDC draw_hdc, H
                     context->share->framebuffer_textures[i] = 0x10000 + i;
                     funcs->p_glBindTexture( GL_TEXTURE_2D, context->share->framebuffer_textures[i] );
                 }
+                context->share->upscaler_texture = 0x10000 + i;
+                funcs->p_glBindTexture( GL_TEXTURE_2D, context->share->upscaler_texture );
                 funcs->p_glBindTexture( GL_TEXTURE_2D, prev_texture );
             }
             TRACE( "reserved textures, profile %#x.\n", profile );
@@ -3058,6 +3067,7 @@ static BOOL win32u_wgl_context_reset( struct wgl_context *context, HDC hdc, stru
     memset( &context->last_framebuffer, 0, sizeof(context->last_framebuffer) );
     context->gamma_program = 0;
     context->gamma_ramp = 0;
+    memset( &context->upscaler, 0, sizeof(context->upscaler) );
     if (!hdc) return TRUE;
 
     if ((format = get_dc_pixel_format( hdc )) <= 0 &&
@@ -3502,7 +3512,9 @@ static void display_funcs_init(void)
     USE_GL_FUNC(glNamedFramebufferTexture)
     USE_GL_FUNC(glNamedRenderbufferStorageMultisample)
     USE_GL_FUNC(glShaderSource)
+    USE_GL_FUNC(glUniform1f)
     USE_GL_FUNC(glUniform1i)
+    USE_GL_FUNC(glUniform4fv)
     USE_GL_FUNC(glUniformBlockBinding)
     USE_GL_FUNC(glUseProgram)
     USE_GL_FUNC(glViewportIndexedf)
