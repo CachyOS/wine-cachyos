@@ -30,6 +30,7 @@ SOURCES = \
 	emfdrv.c \
 	font.c \
 	freetype.c \
+	fshack_gl_upscaler.c \
 	fshack_upscaler.c \
 	gdiobj.c \
 	hook.c \
