@@ -4,13 +4,14 @@ import os
 import subprocess
 import array
 import typing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
 class ShaderJob:
     name: str
     source: str
+    defines: typing.List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -26,6 +27,13 @@ shader_compile_jobs = [
     ShaderJob(name="fsr_easu_lite_fp16", source="fsr1/fsr_easu_lite_fp16.comp.glsl"),
     ShaderJob(name="fsr_rcas", source="fsr1/fsr_rcas.comp.glsl"),
     ShaderJob(name="fsr_rcas_fp16", source="fsr1/fsr_rcas_fp16.comp.glsl"),
+    ShaderJob(name="nis_scale", source="nis/nis.comp.glsl", defines=["NIS_SCALER=1"]),
+    ShaderJob(name="nis_scale_fp16", source="nis/nis.comp.glsl", defines=["NIS_SCALER=1", "NIS_USE_HALF_PRECISION=1"]),
+    ShaderJob(name="nis_scale_pq", source="nis/nis.comp.glsl", defines=["NIS_SCALER=1", "NIS_HDR_MODE=2"]),
+    ShaderJob(name="nis_scale_pq_fp16", source="nis/nis.comp.glsl",
+              defines=["NIS_SCALER=1", "NIS_HDR_MODE=2", "NIS_USE_HALF_PRECISION=1"]),
+    ShaderJob(name="nis_sharpen", source="nis/nis.comp.glsl", defines=["NIS_SCALER=0"]),
+    ShaderJob(name="nis_sharpen_pq", source="nis/nis.comp.glsl", defines=["NIS_SCALER=0", "NIS_HDR_MODE=2"]),
     ShaderJob(name="bilinear", source="common/bilinear.comp.glsl"),
 ]
 
@@ -34,6 +42,8 @@ gl_shader_sources = [
     GlSource(name="gl_vert", source="common/gl_vert.glsl"),
     GlSource(name="fsr_gl_easu", source="fsr1/fsr_gl_easu.glsl"),
     GlSource(name="fsr_gl_rcas", source="fsr1/fsr_gl_rcas.glsl"),
+    GlSource(name="nis", source="nis/nis.glsl"),
+    GlSource(name="nis_gl", source="nis/nis_gl.glsl"),
 ]
 
 win32u_path = "../../dlls/win32u"
@@ -47,6 +57,7 @@ def compile_shader(job: ShaderJob):
         "-fshader-stage=comp",
         "--target-env=vulkan1.0",
         "-O",
+        *["-D" + define for define in job.defines],
         job.source,
         "-o",
         output_name
