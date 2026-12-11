@@ -34,6 +34,8 @@ shader_compile_jobs = [
               defines=["NIS_SCALER=1", "NIS_HDR_MODE=2", "NIS_USE_HALF_PRECISION=1"]),
     ShaderJob(name="nis_sharpen", source="nis/nis.comp.glsl", defines=["NIS_SCALER=0"]),
     ShaderJob(name="nis_sharpen_pq", source="nis/nis.comp.glsl", defines=["NIS_SCALER=0", "NIS_HDR_MODE=2"]),
+    ShaderJob(name="sgsr1", source="sgsr1/sgsr1.comp.glsl"),
+    ShaderJob(name="sgsr1_fp16", source="sgsr1/sgsr1.comp.glsl", defines=["SGSR_USE_HALF_PRECISION=1"]),
     ShaderJob(name="bilinear", source="common/bilinear.comp.glsl"),
 ]
 
@@ -44,6 +46,8 @@ gl_shader_sources = [
     GlSource(name="fsr_gl_rcas", source="fsr1/fsr_gl_rcas.glsl"),
     GlSource(name="nis", source="nis/nis.glsl"),
     GlSource(name="nis_gl", source="nis/nis_gl.glsl"),
+    GlSource(name="sgsr1", source="sgsr1/sgsr1.glsl"),
+    GlSource(name="sgsr1_gl", source="sgsr1/sgsr1_gl.glsl"),
 ]
 
 win32u_path = "../../dlls/win32u"
