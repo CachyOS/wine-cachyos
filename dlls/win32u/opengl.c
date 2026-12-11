@@ -1083,7 +1083,7 @@ static BOOL needs_framebuffer_surface( HWND hwnd )
 
     if (!fshack_enabled) return FALSE;
     /* some upscalers also run at native resolution, to apply their sharpening */
-    if (fs_hack_gl_upscaler_enabled()) return TRUE;
+    if (fs_hack_gl_upscaler_native()) return TRUE;
 
     if (xwayland_nv_cached == -1) xwayland_nv_cached = !!user_driver->pHasWindowManager( "xwayland_glx_nvidia" );
     if (xwayland_nv_cached)
