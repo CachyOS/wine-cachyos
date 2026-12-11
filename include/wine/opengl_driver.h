@@ -96,8 +96,15 @@ struct wgl_upscaler
     GLuint                  rcas_program;
     GLint                   easu_constants;
     GLint                   rcas_sharpness;
+    GLuint                  nis_scale_program;
+    GLuint                  nis_sharpen_program;
+    GLint                   nis_scale_constants;
+    GLint                   nis_sharpen_constants;
+    GLuint                  sgsr_program;
+    GLint                   sgsr_constants;
     GLuint                  framebuffer;
     GLuint                  framebuffer_texture;
+    BOOL                    initialized;
     BOOL                    failed;
 };
 
