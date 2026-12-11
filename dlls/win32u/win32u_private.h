@@ -210,6 +210,7 @@ enum fs_hack_upscaler_type
     FS_HACK_UPSCALER_BLIT,
     FS_HACK_UPSCALER_FSR,
     FS_HACK_UPSCALER_FSR_LITE,
+    FS_HACK_UPSCALER_NIS,
 };
 
 struct fs_hack_upscaler_options
