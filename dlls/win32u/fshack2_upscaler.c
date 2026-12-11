@@ -38,7 +38,7 @@
 #include "win32u_private.h"
 #include "ntuser_private.h"
 #include "fshack2_upscaler.h"
-#include "fsr_spv.h"
+#include "fshack2_spv.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
 

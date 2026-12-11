@@ -3,8 +3,8 @@
  * DO NOT EDIT
  */
 
-#ifndef __FSR_SPV_H
-#define __FSR_SPV_H
+#ifndef __FSHACK2_SPV_H
+#define __FSHACK2_SPV_H
 
 #include <stdint.h>
 
@@ -7802,4 +7802,4 @@ const uint32_t bilinear_comp_spv[] = {
     0x00000043,0x000200f9,0x00000047,0x000200f8,0x00000047,0x000100fd,0x00010038,
 };
 
-#endif /* __FSR_SPV_H */
+#endif /* __FSHACK2_SPV_H */
