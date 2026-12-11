@@ -2347,6 +2347,7 @@ static void init_upscaler_options(void)
         [FS_HACK_UPSCALER_BLIT] = "blit",
         [FS_HACK_UPSCALER_FSR] = "fsr",
         [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
+        [FS_HACK_UPSCALER_NIS] = "nis",
     };
     struct fs_hack_upscaler_options *options = &upscaler_options;
     UINT i, width, height;
