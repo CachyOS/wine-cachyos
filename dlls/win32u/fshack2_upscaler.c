@@ -68,6 +68,8 @@ static const uint32_t NIS_FILTER_SIZE = 6;
 static const uint32_t NIS_FILTER_TABLE_COUNT = 2;
 static const float SHARPNESS_UNITS_PER_STOP = 10.0f;
 static const float SHARPNESS_RANGE = 20.0f;
+static const float SGSR_MIN_EDGE_SHARPNESS = 1.0f;
+static const float SGSR_MAX_EDGE_SHARPNESS = 2.0f;
 static const float TEXEL_CENTER = 0.5f;
 static const VkFormat TMP_IMAGE_FORMAT = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
 static const int32_t NO_BASE_PIPELINE = -1;
@@ -101,6 +103,7 @@ enum upscaler_pass
     NIS_PASS_SCALE_PQ,
     NIS_PASS_SHARPEN,
     NIS_PASS_SHARPEN_PQ,
+    SGSR_PASS_UPSCALE,
     BLIT_PASS_BILINEAR,
     UPSCALER_PASS_COUNT,
 };
@@ -134,6 +137,14 @@ struct nis_constants
     float input_texel_size[2];
     uint32_t output_size[2];
     float sharpness;
+};
+
+struct sgsr_constants
+{
+    float viewport_info[4];
+    float output_texel_size[2];
+    uint32_t output_size[2];
+    float edge_sharpness;
 };
 
 struct blit_constants
@@ -217,6 +228,7 @@ static BOOL is_upscaler( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
     case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return TRUE;
     }
     return FALSE;
 }
@@ -229,6 +241,7 @@ static BOOL is_native_capable( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
     case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return FALSE;
     }
     return FALSE;
 }
@@ -241,6 +254,7 @@ static BOOL has_fp16_shaders( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
     case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return TRUE;
     }
     return FALSE;
 }
@@ -354,6 +368,7 @@ static struct shader_code select_easu_shader( enum fs_hack_upscaler_type type, e
         if (fp16) return (struct shader_code){ fsr_easu_lite_fp16_comp_spv, sizeof(fsr_easu_lite_fp16_comp_spv) };
         return (struct shader_code){ fsr_easu_lite_comp_spv, sizeof(fsr_easu_lite_comp_spv) };
     case FS_HACK_UPSCALER_NIS:
+    case FS_HACK_UPSCALER_SGSR:
         return empty;
     }
     return empty;
@@ -389,6 +404,16 @@ static struct shader_code select_nis_shader( enum upscaler_pass pass, enum shade
     default:
         return empty;
     }
+}
+
+static struct shader_code select_sgsr_shader( enum shader_precision precision )
+{
+    switch (precision)
+    {
+    case SHADER_PRECISION_FP32: return (struct shader_code){ sgsr1_comp_spv, sizeof(sgsr1_comp_spv) };
+    case SHADER_PRECISION_FP16: return (struct shader_code){ sgsr1_fp16_comp_spv, sizeof(sgsr1_fp16_comp_spv) };
+    }
+    return (struct shader_code){ sgsr1_comp_spv, sizeof(sgsr1_comp_spv) };
 }
 
 static struct shader_code select_blit_shader(void)
@@ -480,6 +505,25 @@ static struct nis_constants make_nis_constants( int sharpness, VkExtent2D user_e
         .input_texel_size = { 1.0f / user_extent.width, 1.0f / user_extent.height },
         .output_size = { host_extent.width, host_extent.height },
         .sharpness = (SHARPNESS_RANGE - sharpness) / SHARPNESS_RANGE,
+    };
+}
+
+static float make_sgsr_edge_sharpness( int sharpness )
+{
+    float edge_sharpness = SGSR_MAX_EDGE_SHARPNESS -
+                           (SGSR_MAX_EDGE_SHARPNESS - SGSR_MIN_EDGE_SHARPNESS) * sharpness / SHARPNESS_RANGE;
+
+    return fminf( fmaxf( edge_sharpness, SGSR_MIN_EDGE_SHARPNESS ), SGSR_MAX_EDGE_SHARPNESS );
+}
+
+static struct sgsr_constants make_sgsr_constants( int sharpness, VkExtent2D user_extent, VkExtent2D host_extent )
+{
+    return (struct sgsr_constants)
+    {
+        .viewport_info = { 1.0f / user_extent.width, 1.0f / user_extent.height, user_extent.width, user_extent.height },
+        .output_texel_size = { 1.0f / host_extent.width, 1.0f / host_extent.height },
+        .output_size = { host_extent.width, host_extent.height },
+        .edge_sharpness = make_sgsr_edge_sharpness( sharpness ),
     };
 }
 
@@ -925,6 +969,28 @@ static VkResult nis_init( struct fs_hack_upscaler *upscaler )
     return create_user_to_host_sets( upscaler, pass );
 }
 
+static VkResult sgsr_init_upscale( struct fs_hack_upscaler *upscaler )
+{
+    VkResult res;
+
+    WARN( "Using %s SGSR shaders\n", precision_name( upscaler->precision ) );
+
+    if ((res = get_pipeline( upscaler, select_sgsr_shader( upscaler->precision ), sizeof(struct sgsr_constants),
+                             SGSR_PASS_UPSCALE )))
+        return res;
+    return create_user_to_host_sets( upscaler, SGSR_PASS_UPSCALE );
+}
+
+static VkResult sgsr_init( struct fs_hack_upscaler *upscaler )
+{
+    switch (upscaler->scale)
+    {
+    case UPSCALER_SCALE_NATIVE: return blit_init( upscaler );
+    case UPSCALER_SCALE_UP: return sgsr_init_upscale( upscaler );
+    }
+    return VK_ERROR_INITIALIZATION_FAILED;
+}
+
 static VkResult init_upscaler( struct fs_hack_upscaler *upscaler )
 {
     switch (upscaler->type)
@@ -933,6 +999,7 @@ static VkResult init_upscaler( struct fs_hack_upscaler *upscaler )
     case FS_HACK_UPSCALER_FSR: return fsr_init( upscaler );
     case FS_HACK_UPSCALER_FSR_LITE: return fsr_init( upscaler );
     case FS_HACK_UPSCALER_NIS: return nis_init( upscaler );
+    case FS_HACK_UPSCALER_SGSR: return sgsr_init( upscaler );
     }
     return VK_ERROR_INITIALIZATION_FAILED;
 }
@@ -1048,6 +1115,10 @@ static void build_default_pipelines( struct vulkan_device *device )
         res = build_default_pipeline( device, NIS_PASS_SCALE, select_nis_shader( NIS_PASS_SCALE, cache->precision ),
                                       sizeof(struct nis_constants) );
         break;
+    case FS_HACK_UPSCALER_SGSR:
+        res = build_default_pipeline( device, SGSR_PASS_UPSCALE, select_sgsr_shader( cache->precision ),
+                                      sizeof(struct sgsr_constants) );
+        break;
     }
 
     if (res) WARN( "Building the default upscaler pipelines failed\n" );
@@ -1136,6 +1207,23 @@ static void blit_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd,
     record_user_to_host( upscaler, cmd, image, BLIT_PASS_BILINEAR, sizeof(constants), &constants );
 }
 
+static void sgsr_record_upscale( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
+{
+    struct sgsr_constants constants = make_sgsr_constants( upscaler->sharpness, upscaler->user_extent,
+                                                           upscaler->host_extent );
+
+    record_user_to_host( upscaler, cmd, image, SGSR_PASS_UPSCALE, sizeof(constants), &constants );
+}
+
+static void sgsr_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
+{
+    switch (upscaler->scale)
+    {
+    case UPSCALER_SCALE_NATIVE: blit_record( upscaler, cmd, image ); break;
+    case UPSCALER_SCALE_UP: sgsr_record_upscale( upscaler, cmd, image ); break;
+    }
+}
+
 static void fsr_record_upscale( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
 {
     VkImageMemoryBarrier easu_barriers[] =
@@ -1187,6 +1275,7 @@ static void record_upscaler( struct fs_hack_upscaler *upscaler, VkCommandBuffer 
     case FS_HACK_UPSCALER_FSR: fsr_record( upscaler, cmd, image ); break;
     case FS_HACK_UPSCALER_FSR_LITE: fsr_record( upscaler, cmd, image ); break;
     case FS_HACK_UPSCALER_NIS: nis_record( upscaler, cmd, image ); break;
+    case FS_HACK_UPSCALER_SGSR: sgsr_record( upscaler, cmd, image ); break;
     }
 }
 
