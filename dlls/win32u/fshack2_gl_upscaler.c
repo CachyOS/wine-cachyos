@@ -32,7 +32,7 @@
 #include "win32u_private.h"
 #include "ntuser_private.h"
 #include "fshack2_gl_upscaler.h"
-#include "fsr_glsl.h"
+#include "fshack2_glsl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(wgl);
 

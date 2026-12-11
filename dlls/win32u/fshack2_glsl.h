@@ -3,8 +3,8 @@
  * DO NOT EDIT
  */
 
-#ifndef __FSR_GLSL_H
-#define __FSR_GLSL_H
+#ifndef __FSHACK2_GLSL_H
+#define __FSHACK2_GLSL_H
 
 static const char fsr_gl_glsl[] =
     "/*\n"
@@ -502,4 +502,4 @@ static const char fsr_gl_rcas_glsl[] =
     "}\n"
 ;
 
-#endif /* __FSR_GLSL_H */
+#endif /* __FSHACK2_GLSL_H */

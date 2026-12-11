@@ -90,7 +90,7 @@ def generate_header(job, spv_file: str, header: typing.TextIO):
 
 
 def run_compile_jobs():
-    header_file_name = "fsr_spv.h"
+    header_file_name = "fshack2_spv.h"
     header_file_path = os.path.join(win32u_path, header_file_name)
     print("Generating header {0}".format(header_file_name))
 
@@ -122,7 +122,7 @@ def write_string_literal(source: str, header: typing.TextIO):
 
 
 def generate_gl_header():
-    header_file_name = "fsr_glsl.h"
+    header_file_name = "fshack2_glsl.h"
     header_file_path = os.path.join(win32u_path, header_file_name)
     print("Generating header {0}".format(header_file_name))
 
