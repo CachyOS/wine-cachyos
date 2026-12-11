@@ -205,7 +205,7 @@ static GLuint link_program( const struct opengl_funcs *funcs, GLuint vertex, GLu
 static GLuint create_program( const struct opengl_funcs *funcs, const char *version,
                               const struct shader_sources *fragment_sources, BOOL may_fail )
 {
-    struct shader_sources vertex_sources = { .strings = { version, fsr_gl_vert_glsl }, .count = 2 };
+    struct shader_sources vertex_sources = { .strings = { version, gl_vert_glsl }, .count = 2 };
     GLuint vertex, fragment;
 
     if (!(vertex = compile_shader( funcs, GL_VERTEX_SHADER, &vertex_sources, may_fail ))) return 0;

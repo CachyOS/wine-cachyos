@@ -18,8 +18,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-#ifndef FSR_COLOR_SPACE_H
-#define FSR_COLOR_SPACE_H
+#ifndef FSHACK2_COLOR_SPACE_H
+#define FSHACK2_COLOR_SPACE_H
 
 layout(constant_id = 0) const bool input_is_scrgb = false;
 layout(constant_id = 1) const bool output_is_scrgb = false;
