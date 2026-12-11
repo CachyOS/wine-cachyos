@@ -91,6 +91,7 @@ static BOOL is_upscaler( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_BLIT: return FALSE;
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
+    case FS_HACK_UPSCALER_NIS: return FALSE;
     }
     return FALSE;
 }
