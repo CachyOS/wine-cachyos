@@ -24,6 +24,7 @@
 #include "wine/opengl_driver.h"
 
 extern BOOL fs_hack_gl_upscaler_enabled(void);
+extern BOOL fs_hack_gl_upscaler_native(void);
 extern BOOL fs_hack_gl_upscaler_draw( const struct opengl_funcs *funcs, struct wgl_context *context, GLuint texture,
                                       SIZE src, SIZE dst );
 
