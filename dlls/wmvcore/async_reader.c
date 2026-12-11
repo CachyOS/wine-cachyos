@@ -547,7 +547,10 @@ static HRESULT async_reader_get_next_sample(struct async_reader *reader,
             continue;
         if (!(entry = list_head(&stream->read_samples)))
         {
-            if (stream->read_result == E_PENDING)
+            /* Its read may be blocked on buffers held downstream, e.g. by a
+             * paused renderer waiting for the other streams to preroll. */
+            if (stream->read_result == E_PENDING
+                    && !(stream->dedicated_delivery_thread && !list_empty(&stream->deliver_samples)))
                 return E_PENDING;
             continue;
         }
