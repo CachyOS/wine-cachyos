@@ -845,31 +845,42 @@ static struct futex_queue *get_futex_queue( const void *addr )
     return &futex_queues[val % ARRAY_SIZE(futex_queues)];
 }
 
+static FORCEINLINE void yield_processor(void)
+{
+#if defined(__arm__) || defined(__aarch64__) || defined(__arm64ec__)
+    __asm__ __volatile__( "isb" : : : "memory" );
+#elif defined(__i386__) || defined(__x86_64__)
+    __asm__ __volatile__( "rep; nop" : : : "memory" );
+#else
+    __asm__ __volatile__( "" : : : "memory" );
+#endif
+}
+
 static void spin_lock( LONG *lock )
 {
     unsigned int i;
 
-    if (!InterlockedCompareExchange( lock, -1, 0 ))
+    if (!InterlockedCompareExchangeAcquire( lock, -1, 0 ))
         return;
 
     for (i = 0; i < 64; i++)
     {
-        YieldProcessor();
-        if (!ReadNoFence( lock ) && !InterlockedCompareExchange( lock, -1, 0 ))
+        yield_processor();
+        if (!ReadNoFence( lock ) && !InterlockedCompareExchangeAcquire( lock, -1, 0 ))
             return;
     }
 
     for (;;)
     {
         NtYieldExecution();
-        if (!ReadNoFence( lock ) && !InterlockedCompareExchange( lock, -1, 0 ))
+        if (!ReadNoFence( lock ) && !InterlockedCompareExchangeAcquire( lock, -1, 0 ))
             return;
     }
 }
 
 static void spin_unlock( LONG *lock )
 {
-    InterlockedExchange( lock, 0 );
+    WriteRelease( lock, 0 );
 }
 
 static BOOL compare_addr( const void *addr, const void *cmp, SIZE_T size )
