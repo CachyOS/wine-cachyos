@@ -2346,7 +2346,7 @@ static void init_upscaler_options(void)
 {
     static const char *names[] =
     {
-        [FS_HACK_UPSCALER_BLIT] = "blit",
+        [FS_HACK_UPSCALER_BLIT] = "bilinear",
         [FS_HACK_UPSCALER_FSR] = "fsr",
         [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
         [FS_HACK_UPSCALER_NIS] = "nis",
@@ -2367,7 +2367,8 @@ static void init_upscaler_options(void)
     {
         for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcasecmp( e, names[i] )) break;
         if (i < ARRAY_SIZE(names)) options->type = i;
-        else WARN( "unknown upscaler %s, using blit\n", debugstr_a(e) );
+        else if (!strcasecmp( e, "nearest" )) options->nearest = TRUE;
+        else if (strcasecmp( e, "blit" )) WARN( "unknown upscaler %s, using bilinear\n", debugstr_a(e) );
     }
     /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
     else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
@@ -2403,7 +2404,7 @@ static void init_upscaler_options(void)
     }
 
     WARN( "upscaler: %s, integer: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
-          names[options->type], options->integer ? "TRUE" : "FALSE", options->sharpness,
+          options->nearest ? "nearest" : names[options->type], options->integer ? "TRUE" : "FALSE", options->sharpness,
           options->fp16 ? "TRUE" : "FALSE", options->mode,
           options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
 

@@ -897,6 +897,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
     struct fs_hack_gl_state state = {0};
     LONG gamma_serial = 0;
     BOOL needs_gamma = get_float_gamma_ramp( gamma_ramp, &gamma_serial );
+    GLint filter = fs_hack_get_upscaler_options()->nearest ? GL_NEAREST : GL_LINEAR;
     BOOL use_upscaler = fs_hack_gl_upscaler_enabled();
 
     if (!(client = surface->base.client)) return;
@@ -937,7 +938,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
         funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, surface->base.read_fbo );
         funcs->p_glReadBuffer( GL_COLOR_ATTACHMENT0 );
         funcs->p_glBlitFramebuffer( 0, 0, src.right, src.bottom, 0, 0, dst.right, dst.bottom, GL_COLOR_BUFFER_BIT,
-                                    GL_LINEAR );
+                                    filter );
     }
     else
     {
@@ -949,6 +950,8 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
         funcs->p_glGetNamedFramebufferAttachmentParameteriv( surface->base.read_fbo, GL_COLOR_ATTACHMENT0,
                                                              GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &front_texture );
         funcs->p_glBindTexture( GL_TEXTURE_2D, front_texture );
+        funcs->p_glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter );
+        funcs->p_glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter );
         if (is_srgb_format( surface->internalformat ))
             funcs->p_glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT );
 
