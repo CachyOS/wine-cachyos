@@ -1083,6 +1083,8 @@ struct device_manager_ctx
     /* for the virtual desktop settings */
     BOOL is_primary;
     DEVMODEW primary;
+    /* some displays were started at the fullscreen hack upscaler size */
+    BOOL upscaler_modes;
 };
 
 static void link_device( const char *instance, const char *class )
@@ -2671,6 +2673,19 @@ static DEVMODEW *get_virtual_modes( const DEVMODEW *initial, const DEVMODEW *max
     return modes;
 }
 
+static BOOL get_upscaler_mode( const DEVMODEW *physical, DEVMODEW *mode )
+{
+    UINT width = devmode_get( physical, DM_PELSWIDTH ), height = devmode_get( physical, DM_PELSHEIGHT );
+    SIZE size, max_size = {.cx = max( width, height ), .cy = min( width, height )};
+
+    if (!get_upscaler_size( max_size, &size )) return FALSE;
+
+    *mode = *physical;
+    mode->dmPelsWidth = height > width ? size.cy : size.cx;
+    mode->dmPelsHeight = height > width ? size.cx : size.cy;
+    return TRUE;
+}
+
 static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEVMODEW *host_modes, void *param )
 {
     struct device_manager_ctx *ctx = param;
@@ -2722,11 +2737,20 @@ static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEV
     }
     else
     {
-        if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
-            virtual = physical;
+        BOOL first = !read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual );
+
+        if (first || is_detached_mode( &virtual )) virtual = physical;
 
         if ((virtual_modes = get_virtual_modes( current, &physical, host_modes, host_modes_count, &virtual_count )))
         {
+            /* start new displays at the upscaler size, so that every window is upscaled */
+            if (first && !is_virtual_desktop() && get_upscaler_mode( &physical, &virtual ))
+            {
+                WARN( "Starting display %u at %s for the fullscreen hack upscaler\n", source->id,
+                      debugstr_devmodew( &virtual ) );
+                ctx->upscaler_modes = TRUE;
+            }
+
             modes_count = virtual_count;
             modes = virtual_modes;
             current = &virtual;
@@ -3352,6 +3376,50 @@ static UINT update_display_devices( struct device_manager_ctx *ctx )
     return status;
 }
 
+static void place_all_displays( DEVMODEW *displays, const WCHAR *primary_name );
+
+/* Place the displays next to each other as a display mode change does, for the upscaler sizes */
+static void place_upscaler_modes(void)
+{
+    WCHAR primary_name[CCHDEVICENAME] = {0};
+    DEVMODEW *displays, *mode;
+    struct source *source;
+
+    if (!(displays = calloc( list_count( &sources ) + 1, sizeof(*displays) )))
+    {
+        WARN( "Failed to place the displays started at the fullscreen hack upscaler size\n" );
+        return;
+    }
+
+    mode = displays;
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        char name[CCHDEVICENAME];
+
+        *mode = source->current;
+        mode->dmSize = sizeof(*mode);
+        mode->dmDriverExtra = 0;
+        snprintf( name, sizeof(name), "\\\\.\\DISPLAY%d", source->id + 1 );
+        asciiz_to_unicode( mode->dmDeviceName, name );
+        if (source->state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) asciiz_to_unicode( primary_name, name );
+        mode = NEXT_DEVMODEW(mode);
+    }
+
+    place_all_displays( displays, primary_name );
+
+    mode = displays;
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        source->current.dmFields |= DM_POSITION;
+        source->current.dmPosition = mode->dmPosition;
+        if (!write_source_mode( source->key, ENUM_CURRENT_SETTINGS, &source->current ))
+            WARN( "Failed to write source %u current mode.\n", source->id );
+        mode = NEXT_DEVMODEW(mode);
+    }
+
+    free( displays );
+}
+
 static void commit_display_devices( struct device_manager_ctx *ctx )
 {
     struct gpu_info *gpu, *next;
@@ -3367,6 +3435,7 @@ static void commit_display_devices( struct device_manager_ctx *ctx )
         add_gpu( gpu->name, &gpu->pci_id, &gpu->uuid, ctx );
     }
 
+    if (ctx->upscaler_modes) place_upscaler_modes();
     set_winstation_monitors( TRUE );
 }
 
