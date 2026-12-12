@@ -2378,7 +2378,7 @@ static void init_upscaler_options(void)
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
         options->fp16 = !!strcmp( e, "0" );
 
-    /* the mode values index the fsr sizes in get_screen_sizes, an empty or 0 value sets no mode */
+    /* the mode values index fsr_factors, an empty or 0 value sets no mode */
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_MODE", "WINE_FULLSCREEN_FSR_MODE" )) && *e && *e != '0')
     {
         if (!strcasecmp( e, "ultra" )) options->mode = 3;
@@ -2446,6 +2446,27 @@ static SIZE get_fsr_size(SIZE devmode, float factor)
     }
     TRACE("calculated size: %ux%u, ratio: %1.1f\n", fsr_size.cx, fsr_size.cy, factor);
     return fsr_size;
+}
+
+/* performance, balanced, quality and ultra modes */
+static const float fsr_factors[] = {2.0f, 1.7f, 1.5f, 1.3f};
+
+/* Size the upscaler renders at on a display of max_size, from the custom size or the mode option */
+static BOOL get_upscaler_size( SIZE max_size, SIZE *size )
+{
+    const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
+
+    if (options->custom)
+    {
+        size->cx = max( options->custom_size.cx, options->custom_size.cy );
+        size->cy = min( options->custom_size.cx, options->custom_size.cy );
+    }
+    else if (options->mode >= 0 && (UINT)options->mode < ARRAY_SIZE(fsr_factors))
+        *size = get_fsr_size( max_size, fsr_factors[options->mode] );
+    else return FALSE;
+
+    if (size->cx <= 0 || size->cy <= 0 || size->cx > max_size.cx || size->cy > max_size.cy) return FALSE;
+    return size->cx < max_size.cx || size->cy < max_size.cy;
 }
 
 static UINT add_screen_size( SIZE *sizes, UINT count, SIZE size )
@@ -2521,38 +2542,18 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
     const char *env;
 
     const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
-    static SIZE fsr_sizes[4] = {0};
-    SIZE fsr_custom_size = {0, 0};
     const BOOL is_fsr = options->type != FS_HACK_UPSCALER_BLIT;
-    const BOOL is_custom_mode = options->custom;
-    const BOOL is_single_mode = options->mode >= 0;
+    SIZE fsr_size;
 
     count = 1 + ARRAY_SIZE(default_sizes) + ARRAY_SIZE(lowres_sizes) + modes_count;
-    count += ARRAY_SIZE(fsr_sizes);
+    count += ARRAY_SIZE(fsr_factors) + 1;
     if (!(sizes = malloc( count * sizeof(*sizes) ))) return NULL;
 
     count = add_screen_size( sizes, 0, max_size );
 
-    if ( is_custom_mode ) fsr_custom_size = options->custom_size;
-
-    if ( is_fsr )
-    {
-        if ( !fsr_sizes[0].cx || !fsr_sizes[0].cy )
-        {
-            fsr_sizes[0] = get_fsr_size(max_size, 2.0f);   /* FSR Performance */
-            fsr_sizes[1] = get_fsr_size(max_size, 1.7f);   /* FSR Balanced */
-            fsr_sizes[2] = get_fsr_size(max_size, 1.5f);   /* FSR Quality */
-            fsr_sizes[3] = get_fsr_size(max_size, 1.3f);   /* FSR Ultra Quality */
-        }
-        if ( !is_custom_mode && is_single_mode ) fsr_custom_size = fsr_sizes[options->mode];
-    }
-
     for (i = 0; i < ARRAY_SIZE(default_sizes); i++)
     {
         if (default_sizes[i].cx > max_size.cx || default_sizes[i].cy > max_size.cy) continue;
-        /* Don't report modes larger than the requested FSR single mode or custom size */
-        if (fsr_custom_size.cx && default_sizes[i].cx > fsr_custom_size.cx) continue;
-        if (fsr_custom_size.cy && default_sizes[i].cy > fsr_custom_size.cy) continue;
         count += add_screen_size( sizes, count, default_sizes[i] );
     }
 
@@ -2563,23 +2564,15 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         count += ARRAY_SIZE(lowres_sizes);
     }
 
-    if ( is_fsr )
+    for (i = 0; is_fsr && i < ARRAY_SIZE(fsr_factors); i++)
     {
-        if ( is_custom_mode || is_single_mode )
-        {
-            if ( enable_lowres || (fsr_custom_size.cx > 800 && fsr_custom_size.cy > 600) )
-                count += add_screen_size( sizes, count, fsr_custom_size );
-        }
-        else
-        {
-            for (i = 0; i < ARRAY_SIZE(fsr_sizes); i++)
-            {
-                if ( fsr_sizes[i].cx < 800 && !enable_lowres ) continue;;
-                if ( fsr_sizes[i].cy < 600 && !enable_lowres ) continue;;
-                count += add_screen_size( sizes, count, fsr_sizes[i] );
-            }
-        }
+        fsr_size = get_fsr_size( max_size, fsr_factors[i] );
+        if ((fsr_size.cx < 800 || fsr_size.cy < 600) && !enable_lowres) continue;
+        count += add_screen_size( sizes, count, fsr_size );
     }
+
+    if (get_upscaler_size( max_size, &fsr_size ) && (enable_lowres || (fsr_size.cx >= 800 && fsr_size.cy >= 600)))
+        count += add_screen_size( sizes, count, fsr_size );
 
     for (mode = modes; mode && modes_count; mode = NEXT_DEVMODEW(mode), modes_count--)
     {
@@ -2587,9 +2580,6 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         SIZE size = {.cx = max( width, height ), .cy = min( width, height )};
         if (!size.cx || (size.cx < 800 && !enable_lowres) || size.cx > max_size.cx) continue;
         if (!size.cy || (size.cy < 600 && !enable_lowres) || size.cy > max_size.cy) continue;
-        /* Don't report modes larger than the requested FSR single mode or custom size */
-        if (fsr_custom_size.cx && size.cx > fsr_custom_size.cx) continue;
-        if (fsr_custom_size.cy && size.cy > fsr_custom_size.cy) continue;
         count += add_screen_size( sizes, count, size );
     }
 
