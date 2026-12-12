@@ -2342,6 +2342,30 @@ static const char *get_upscaler_env( const char *name, const char *old_name )
     return e ? e : getenv( old_name );
 }
 
+/* a WIDTHxHEIGHT value sets a custom size */
+static BOOL set_upscaler_size( struct fs_hack_upscaler_options *options, const char *value )
+{
+    UINT width, height;
+
+    if (sscanf( value, "%u%*[xX]%u", &width, &height ) != 2) return FALSE;
+    options->custom = TRUE;
+    options->custom_size.cx = width;
+    options->custom_size.cy = height;
+    return TRUE;
+}
+
+/* the mode values index fsr_factors, an empty or 0 value sets no mode */
+static void set_upscaler_preset( struct fs_hack_upscaler_options *options, const char *value )
+{
+    if (!*value || *value == '0') return;
+    if (!strcasecmp( value, "ultra" )) options->mode = 3;
+    else if (!strcasecmp( value, "quality" )) options->mode = 2;
+    else if (!strcasecmp( value, "balanced" )) options->mode = 1;
+    else if (!strcasecmp( value, "performance" )) options->mode = 0;
+    /* if the user mistyped the mode, use balanced */
+    else options->mode = 1;
+}
+
 static void init_upscaler_options(void)
 {
     static const char *names[] =
@@ -2353,7 +2377,7 @@ static void init_upscaler_options(void)
         [FS_HACK_UPSCALER_SGSR] = "sgsr",
     };
     struct fs_hack_upscaler_options *options = &upscaler_options;
-    UINT i, width, height;
+    UINT i;
     const char *e;
 
     if (options->initialized) return;
@@ -2384,23 +2408,15 @@ static void init_upscaler_options(void)
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
         options->fp16 = !!strcmp( e, "0" );
 
-    /* the mode values index fsr_factors, an empty or 0 value sets no mode */
-    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_MODE", "WINE_FULLSCREEN_FSR_MODE" )) && *e && *e != '0')
+    /* WINE_FULLSCREEN_UPSCALER_MODE takes a size or a mode, and wins over both older variables */
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_MODE" )))
     {
-        if (!strcasecmp( e, "ultra" )) options->mode = 3;
-        else if (!strcasecmp( e, "quality" )) options->mode = 2;
-        else if (!strcasecmp( e, "balanced" )) options->mode = 1;
-        else if (!strcasecmp( e, "performance" )) options->mode = 0;
-        /* if the user mistyped the mode, use balanced */
-        else options->mode = 1;
+        if (!set_upscaler_size( options, e )) set_upscaler_preset( options, e );
     }
-
-    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_CUSTOM_MODE", "WINE_FULLSCREEN_FSR_CUSTOM_MODE" )) &&
-        sscanf( e, "%u%*[xX]%u", &width, &height ) == 2)
+    else
     {
-        options->custom = TRUE;
-        options->custom_size.cx = width;
-        options->custom_size.cy = height;
+        if ((e = getenv( "WINE_FULLSCREEN_FSR_MODE" ))) set_upscaler_preset( options, e );
+        if ((e = getenv( "WINE_FULLSCREEN_FSR_CUSTOM_MODE" ))) set_upscaler_size( options, e );
     }
 
     WARN( "upscaler: %s, integer: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
