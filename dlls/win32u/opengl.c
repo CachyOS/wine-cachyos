@@ -897,7 +897,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
     struct fs_hack_gl_state state = {0};
     LONG gamma_serial = 0;
     BOOL needs_gamma = get_float_gamma_ramp( gamma_ramp, &gamma_serial );
-    BOOL use_upscaler = fs_hack_gl_upscaler_enabled() && !ctx->integer_scaling;
+    BOOL use_upscaler = fs_hack_gl_upscaler_enabled();
 
     if (!(client = surface->base.client)) return;
     if (!NtUserGetClientRect( client->hwnd, &src, NtUserGetDpiForWindow( client->hwnd ) )) return;
@@ -937,7 +937,7 @@ static void blit_framebuffer_surface( struct framebuffer_surface *surface )
         funcs->p_glBindFramebuffer( GL_READ_FRAMEBUFFER, surface->base.read_fbo );
         funcs->p_glReadBuffer( GL_COLOR_ATTACHMENT0 );
         funcs->p_glBlitFramebuffer( 0, 0, src.right, src.bottom, 0, 0, dst.right, dst.bottom, GL_COLOR_BUFFER_BIT,
-                                    ctx->integer_scaling ? GL_NEAREST : GL_LINEAR );
+                                    GL_LINEAR );
     }
     else
     {

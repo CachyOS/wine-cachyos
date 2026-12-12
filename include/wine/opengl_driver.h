@@ -123,7 +123,6 @@ struct wgl_context
     unsigned                has_GL_ATI_fragment_shader : 1;
     unsigned                has_GL_ARB_fragment_program : 1;
     unsigned                has_GL_ARB_vertex_program : 1;
-    unsigned                integer_scaling : 1;
     GLuint                  gamma_program;
     GLuint                  gamma_ramp;
     struct wgl_framebuffer_surface_state last_framebuffer;

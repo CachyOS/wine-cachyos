@@ -156,19 +156,6 @@ static struct surface *surface_from_handle( VkSurfaceKHR handle )
     return CONTAINING_RECORD( obj, struct surface, obj );
 }
 
-/* Return whether integer scaling is on */
-static BOOL fs_hack_is_integer(void)
-{
-    static int is_int = -1;
-    if (is_int < 0)
-    {
-        const char *e = getenv( "WINE_FULLSCREEN_INTEGER_SCALING" );
-        is_int = e && strcmp( e, "0" );
-        TRACE( "is_integer_scaling: %s\n", is_int ? "TRUE" : "FALSE" );
-    }
-    return is_int;
-}
-
 struct fs_hack_image
 {
     uint32_t cmd_queue_idx;
@@ -2807,7 +2794,7 @@ static VkResult init_blit_images( struct vulkan_device *device, struct swapchain
     uint32_t i;
 
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter = samplerInfo.minFilter = fs_hack_is_integer() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_LINEAR;
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
@@ -3169,7 +3156,7 @@ static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *s
     desc.user_extent = swapchain->extents;
     desc.host_extent = swapchain->host_extents;
     desc.color_space = color_space;
-    desc.filter = fs_hack_is_integer() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    desc.filter = VK_FILTER_LINEAR;
     desc.image_count = swapchain->n_images;
     desc.images = images;
 

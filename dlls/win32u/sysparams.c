@@ -2335,11 +2335,11 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
 
 static struct fs_hack_upscaler_options upscaler_options;
 
-/* WINE_FULLSCREEN_UPSCALER_* variables win over the older WINE_FULLSCREEN_FSR_* ones */
-static const char *get_upscaler_env( const char *name, const char *fsr_name )
+/* WINE_FULLSCREEN_UPSCALER_* variables win over their older names */
+static const char *get_upscaler_env( const char *name, const char *old_name )
 {
     const char *e = getenv( name );
-    return e ? e : getenv( fsr_name );
+    return e ? e : getenv( old_name );
 }
 
 static void init_upscaler_options(void)
@@ -2373,6 +2373,9 @@ static void init_upscaler_options(void)
     else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
         options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
 
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_INTEGER", "WINE_FULLSCREEN_INTEGER_SCALING" )))
+        options->integer = !!strcmp( e, "0" );
+
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
         options->sharpness = atoi( e );
 
@@ -2399,8 +2402,9 @@ static void init_upscaler_options(void)
         options->custom_size.cy = height;
     }
 
-    WARN( "upscaler: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n", names[options->type],
-          options->sharpness, options->fp16 ? "TRUE" : "FALSE", options->mode,
+    WARN( "upscaler: %s, integer: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
+          names[options->type], options->integer ? "TRUE" : "FALSE", options->sharpness,
+          options->fp16 ? "TRUE" : "FALSE", options->mode,
           options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
 
     options->initialized = TRUE;
@@ -2845,6 +2849,23 @@ static void monitor_virt_to_raw_ratio( struct monitor *monitor, UINT *num, UINT 
         *num = source->physical.dmPelsHeight;
         *den = source->current.dmPelsHeight;
     }
+
+    /* integer scaling keeps whole multiples, the modes larger than the display still fit it */
+    if (fs_hack_get_upscaler_options()->integer && *den && *num >= *den)
+    {
+        *num /= *den;
+        *den = 1;
+    }
+}
+
+/* display_lock must be held */
+static UINT monitor_get_integer_scale( struct monitor *monitor )
+{
+    UINT num, den;
+
+    if (!fs_hack_get_upscaler_options()->integer) return 0;
+    monitor_virt_to_raw_ratio( monitor, &num, &den );
+    return den == 1 ? num : 0;
 }
 
 static UINT gcd( UINT a, UINT b )
@@ -2865,10 +2886,15 @@ static UINT gcd( UINT a, UINT b )
 static UINT monitor_get_dpi( struct monitor *monitor, MONITOR_DPI_TYPE type, UINT *dpi_x, UINT *dpi_y )
 {
     struct source *source = monitor->source;
-    UINT dpi, dpi_ret;
+    UINT dpi, dpi_ret, scale;
 
     if (!source || !(dpi = source->dpi)) dpi = system_dpi;
-    if (source && type != MDT_EFFECTIVE_DPI)
+    if (source && type != MDT_EFFECTIVE_DPI && (scale = monitor_get_integer_scale( monitor )))
+    {
+        assert( scale * dpi < 65536 );
+        dpi_ret = *dpi_x = *dpi_y = scale * dpi;
+    }
+    else if (source && type != MDT_EFFECTIVE_DPI)
     {
         UINT num, den, d;
 
