@@ -156,6 +156,11 @@ static struct surface *surface_from_handle( VkSurfaceKHR handle )
     return CONTAINING_RECORD( obj, struct surface, obj );
 }
 
+static VkFilter fs_hack_get_filter(void)
+{
+    return fs_hack_get_upscaler_options()->nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+}
+
 struct fs_hack_image
 {
     uint32_t cmd_queue_idx;
@@ -2794,7 +2799,7 @@ static VkResult init_blit_images( struct vulkan_device *device, struct swapchain
     uint32_t i;
 
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter = samplerInfo.minFilter = VK_FILTER_LINEAR;
+    samplerInfo.magFilter = samplerInfo.minFilter = fs_hack_get_filter();
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
@@ -3156,7 +3161,7 @@ static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *s
     desc.user_extent = swapchain->extents;
     desc.host_extent = swapchain->host_extents;
     desc.color_space = color_space;
-    desc.filter = VK_FILTER_LINEAR;
+    desc.filter = fs_hack_get_filter();
     desc.image_count = swapchain->n_images;
     desc.images = images;
 
