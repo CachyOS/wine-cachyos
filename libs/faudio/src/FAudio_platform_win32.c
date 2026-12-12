@@ -153,7 +153,7 @@ static HRESULT FAudio_FillAudioClientBuffer(
 static DWORD WINAPI FAudio_AudioClientThread(void *user)
 {
 	struct FAudioAudioClientThreadArgs *args = user;
-	IAudioRenderClient *render_client;
+	IAudioRenderClient *render_client = NULL;
 	HRESULT hr = S_OK;
 	UINT frames, padding = 0;
 
@@ -164,35 +164,45 @@ static DWORD WINAPI FAudio_AudioClientThread(void *user)
 		&IID_IAudioRenderClient,
 		(void **)&render_client
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioRenderClient service!");
-
-	hr = IAudioClient_GetBufferSize(args->client, &frames);
-	FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient buffer size!");
-
-	hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
-	FAudio_assert(!FAILED(hr) && "Failed to initialize IAudioClient buffer!");
-
-	hr = IAudioClient_Start(args->client);
-	FAudio_assert(!FAILED(hr) && "Failed to start IAudioClient!");
-
-	while (WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0)
+	if (SUCCEEDED(hr))
 	{
-		hr = IAudioClient_GetCurrentPadding(args->client, &padding);
-		if (hr == AUDCLNT_E_DEVICE_INVALIDATED)
-		{
-			/* Device was removed, just exit */
-			break;
-		}
-		FAudio_assert(!FAILED(hr) && "Failed to get IAudioClient current padding!");
-
-		hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
-		FAudio_assert(!FAILED(hr) && "Failed to fill IAudioClient buffer!");
+		hr = IAudioClient_GetBufferSize(args->client, &frames);
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = FAudio_FillAudioClientBuffer(args, render_client, frames, 0);
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = IAudioClient_Start(args->client);
 	}
 
-	hr = IAudioClient_Stop(args->client);
-	FAudio_assert(!FAILED(hr) && "Failed to stop IAudioClient!");
+	while (	SUCCEEDED(hr) &&
+		WaitForMultipleObjects(2, args->events, FALSE, INFINITE) == WAIT_OBJECT_0	)
+	{
+		hr = IAudioClient_GetCurrentPadding(args->client, &padding);
+		if (SUCCEEDED(hr))
+		{
+			hr = FAudio_FillAudioClientBuffer(args, render_client, frames, padding);
+		}
+	}
 
-	IAudioRenderClient_Release(render_client);
+	if (FAILED(hr))
+	{
+		if (	hr == AUDCLNT_E_DEVICE_INVALIDATED ||
+			hr == AUDCLNT_E_SERVICE_NOT_RUNNING	)
+		{
+			hr = FAUDIO_E_DEVICE_INVALIDATED;
+		}
+		FAudio_INTERNAL_OnCriticalError(args->audio, hr);
+	}
+
+	IAudioClient_Stop(args->client);
+
+	if (render_client != NULL)
+	{
+		IAudioRenderClient_Release(render_client);
+	}
 	FAudio_free(args);
 	return 0;
 }
@@ -394,7 +404,10 @@ void FAudio_PlatformInit(
 	FAudio_assert(!!data->stopEvent && "Failed to create FAudio thread stop event!");
 
 	hr = FAudio_OpenDevice(deviceIndex, &device);
-	FAudio_assert(!FAILED(hr) && "Failed to get audio device!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	hr = IMMDevice_Activate(
 		device,
@@ -403,8 +416,11 @@ void FAudio_PlatformInit(
 		NULL,
 		(void **)&data->client
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to create audio client!");
 	IMMDevice_Release(device);
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	if (flags & FAUDIO_1024_QUANTUM) duration = 213333;
 	else duration = 100000;
@@ -418,10 +434,16 @@ void FAudio_PlatformInit(
 		&args->format.Format,
 		&GUID_NULL
 	);
-	FAudio_assert(!FAILED(hr) && "Failed to initialize audio client!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	hr = IAudioClient_SetEventHandle(data->client, audioEvent);
-	FAudio_assert(!FAILED(hr) && "Failed to set audio client event!");
+	if (FAILED(hr))
+	{
+		goto fail;
+	}
 
 	mixFormat->Format.wFormatTag = args->format.Format.wFormatTag;
 	mixFormat->Format.nChannels = args->format.Format.nChannels;
@@ -459,6 +481,18 @@ void FAudio_PlatformInit(
 	*updateSize = args->updateSize;
 	*platformDevice = data;
 	return;
+
+fail:
+	/* The caller fails the mastering voice without a platform device */
+	if (data->client != NULL)
+	{
+		IAudioClient_Release(data->client);
+	}
+	CloseHandle(data->stopEvent);
+	CloseHandle(audioEvent);
+	FAudio_free(data);
+	FAudio_free(args);
+	FAudio_PlatformRelease();
 }
 
 void FAudio_PlatformQuit(void* platformDevice)
