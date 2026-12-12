@@ -567,15 +567,16 @@ static inline BOOL is_mouse_message( UINT message )
     return (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST);
 }
 
-#define create_foreground_window( a ) create_foreground_window_( __FILE__, __LINE__, a, 5 )
-static HWND create_foreground_window_( const char *file, int line, BOOL fullscreen, UINT retries )
+#define create_foreground_window_of_class( a, class ) create_foreground_window_( __FILE__, __LINE__, a, 5, class )
+#define create_foreground_window( a ) create_foreground_window_of_class( a, L"static" )
+static HWND create_foreground_window_( const char *file, int line, BOOL fullscreen, UINT retries, const WCHAR *class )
 {
     for (;;)
     {
         HWND hwnd;
         BOOL ret;
 
-        hwnd = CreateWindowW( L"static", NULL, WS_POPUP | (fullscreen ? 0 : WS_VISIBLE),
+        hwnd = CreateWindowW( class, NULL, WS_POPUP | (fullscreen ? 0 : WS_VISIBLE),
                               100, 100, 200, 200, NULL, NULL, NULL, NULL );
         ok_(file, line)( hwnd != NULL, "CreateWindowW failed, error %lu\n", GetLastError() );
 
@@ -6200,6 +6201,14 @@ static void test_ClipCursor( char **argv )
 
 static void test_SetCursorPos(void)
 {
+    BOOL delayed, found;
+    DWORD start_tick;
+    unsigned int i;
+    WNDCLASSW cls;
+    HWND hwnd;
+    POINT pt;
+    MSG msg;
+
     RECT clip_rect = {50, 50, 51, 51};
     POINT pos, expect_pos = {50, 50};
 
@@ -6337,6 +6346,59 @@ static void test_SetCursorPos(void)
     ok_point( expect_pos, pos );
 
     ok_ret( 1, ClipCursor( NULL ) );
+
+    memset( &cls, 0, sizeof(cls) );
+    cls.lpfnWndProc = DefWindowProcW;
+    cls.hInstance = GetModuleHandleW( NULL );
+    cls.lpszClassName = L"test_class";
+    RegisterClassW(&cls);
+
+    hwnd = create_foreground_window_of_class( FALSE, L"test_class" );
+    wait_messages( 100, FALSE );
+    pump_messages();
+
+    delayed = FALSE;
+    for (i = 0; i < 30; ++i)
+    {
+        unsigned int v = 150 + i;
+
+        SetCursorPos( v, v );
+        found = FALSE;
+        while (PeekMessageW( &msg, 0, 0, 0, PM_REMOVE ))
+        {
+            if (msg.message == WM_MOUSEMOVE)
+            {
+                found = TRUE;
+                break;
+            }
+        }
+        if (!found)
+        {
+            GetCursorPos( &pt );
+            ok( pt.x == v && pt.y == v, "got (%ld, %ld), expected (%d, %d).\n", pt.x, pt.y, v, v );
+            delayed = TRUE;
+            break;
+        }
+    }
+    ok( delayed || broken( !delayed ) /* Before Win10 1709. */, "SetCursorPos triggers WM_MOUSEMOVE at once.\n" );
+    if (delayed)
+    {
+        start_tick = GetTickCount();
+        found = FALSE;
+        while (GetTickCount() - start_tick < 1000)
+        {
+            Sleep(1);
+            if (PeekMessageW( &msg, 0, 0, 0, PM_REMOVE ) && msg.message == WM_MOUSEMOVE)
+            {
+                found = TRUE;
+                break;
+            }
+        }
+        ok( found, "WM_MOUSEMOVE didn't arrive.\n" );
+    }
+    DestroyWindow( hwnd );
+    UnregisterClassW( cls.lpszClassName, cls.hInstance );
+    pump_messages();
 }
 
 static HANDLE ll_keyboard_event;
@@ -6479,6 +6541,40 @@ static void test_LoadKeyboardLayoutEx( HKL orig_hkl )
     free( layouts );
     ActivateKeyboardLayout( old_hkl, 0 );
     ok_eq( old_hkl, GetKeyboardLayout( 0 ), HKL, "%p" );
+}
+
+static void test_GetKeyboardLayoutList(void)
+{
+    int cnt, cnt2;
+    HKL *layouts;
+    ULONG_PTR baselayout;
+    LANGID langid;
+
+    baselayout = GetUserDefaultLCID();
+    langid = PRIMARYLANGID(LANGIDFROMLCID(baselayout));
+    if (langid == LANG_CHINESE || langid == LANG_JAPANESE || langid == LANG_KOREAN)
+        baselayout = MAKELONG( baselayout, 0xe001 ); /* IME */
+    else
+        baselayout |= baselayout << 16;
+
+    cnt = GetKeyboardLayoutList(0, NULL);
+    /* Most users will not have more than a few keyboard layouts installed at a time. */
+    ok(cnt > 0 && cnt < 10, "Layout count %d\n", cnt);
+    if (cnt > 0)
+    {
+        layouts = HeapAlloc(GetProcessHeap(), 0, sizeof(*layouts) * cnt );
+
+        cnt2 = GetKeyboardLayoutList(cnt, layouts);
+        ok(cnt == cnt2, "wrong value %d!=%d\n", cnt, cnt2);
+        for(cnt = 0; cnt < cnt2; cnt++)
+        {
+            if(layouts[cnt] == (HKL)baselayout)
+                break;
+        }
+        ok(cnt < cnt2, "Didnt find current keyboard\n");
+
+        HeapFree(GetProcessHeap(), 0, layouts);
+    }
 }
 
 /* run the tests in a separate desktop to avoid interaction with other
@@ -6761,6 +6857,7 @@ START_TEST(input)
     test_GetKeyState();
     test_OemKeyScan();
     test_rawinput(argv[0]);
+    test_GetKeyboardLayoutList();
     test_DefRawInputProc();
     test_ScheduleDispatchNotification();
 
