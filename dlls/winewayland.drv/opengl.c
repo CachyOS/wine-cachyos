@@ -50,6 +50,7 @@ struct wayland_gl_drawable
 {
     struct opengl_drawable base;
     struct wl_egl_window *wl_egl_window;
+    BOOL raw;
 };
 
 static struct wayland_gl_drawable *impl_from_opengl_drawable(struct opengl_drawable *base)
@@ -68,12 +69,17 @@ static EGLConfig egl_config_for_format(int format)
     return egl->configs[(format - 1) % egl->config_count];
 }
 
+static UINT get_drawable_dpi(HWND hwnd, BOOL raw)
+{
+    return raw ? NtUserGetWinMonitorDpi(hwnd, MDT_WINE_RAW_DPI) : NtUserGetDpiForWindow(hwnd);
+}
+
 static void wayland_gl_drawable_sync_size(struct wayland_gl_drawable *gl)
 {
     int client_width, client_height;
     RECT client_rect = {0};
 
-    NtUserGetClientRect(gl->base.client->hwnd, &client_rect, NtUserGetDpiForWindow(gl->base.client->hwnd));
+    NtUserGetClientRect(gl->base.client->hwnd, &client_rect, get_drawable_dpi(gl->base.client->hwnd, gl->raw));
     client_width = client_rect.right - client_rect.left;
     client_height = client_rect.bottom - client_rect.top;
     if (client_width == 0 || client_height == 0) client_width = client_height = 1;
@@ -94,7 +100,7 @@ static BOOL wayland_opengl_surface_create(HWND hwnd, BOOL raw, int format, struc
 
     if ((previous = *drawable) && previous->format == format) return TRUE;
 
-    NtUserGetClientRect(hwnd, &rect, NtUserGetDpiForWindow(hwnd));
+    NtUserGetClientRect(hwnd, &rect, get_drawable_dpi(hwnd, raw));
     if (rect.right == rect.left) rect.right = rect.left + 1;
     if (rect.bottom == rect.top) rect.bottom = rect.top + 1;
 
@@ -111,6 +117,7 @@ static BOOL wayland_opengl_surface_create(HWND hwnd, BOOL raw, int format, struc
     gl = opengl_drawable_create(sizeof(*gl), &wayland_drawable_funcs, format, &client->client);
     client_surface_release(&client->client);
     if (!gl) return FALSE;
+    gl->raw = raw;
     gl->base.buffer_map[0] = GL_BACK_LEFT;
     gl->base.buffer_map[1] = GL_BACK_RIGHT;
     gl->base.buffer_map[GL_FRONT - GL_FRONT_LEFT] = GL_BACK;
