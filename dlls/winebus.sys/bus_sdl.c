@@ -58,7 +58,7 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(hid);
 
-/* logic from SDL2's SDL_ShouldIgnoreGameController; also used by the udev
+/* logic from SDL2's SDL_ShouldIgnoreGameController, also used by the udev
  * backend, so it must exist even when SDL itself is not available */
 BOOL is_sdl_ignored_device(WORD vid, WORD pid)
 {
