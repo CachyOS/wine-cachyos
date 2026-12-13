@@ -395,6 +395,10 @@ static HRESULT WINAPI SAO_GetBuffer(ISpatialAudioObject *iface,
     if(!buffer || !bytes)
         return E_POINTER;
 
+    /* Windows clears both before any test can fail. */
+    *buffer = NULL;
+    *bytes = 0;
+
     EnterCriticalSection(&This->sa_stream->lock);
 
     if(This->sa_stream->update_frames == ~0){
@@ -403,8 +407,6 @@ static HRESULT WINAPI SAO_GetBuffer(ISpatialAudioObject *iface,
     }
 
     if(!This->is_active){
-        *buffer = NULL;
-        *bytes = 0;
         LeaveCriticalSection(&This->sa_stream->lock);
         WARN("%p is not active.\n", This);
         return SPTLAUDCLNT_E_RESOURCES_INVALIDATED;
