@@ -44,7 +44,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(spatial);
 
 /* Minimal Steam Audio 4.x C API declarations, from the documented interface
  * (github.com/ValveSoftware/steam-audio, Apache-2.0).  The library is
- * dlopen'd; phonon.h is not shipped. */
+ * dlopen'd and phonon.h is not shipped. */
 
 typedef void *IPLContext;
 typedef void *IPLHRTF;
@@ -149,8 +149,7 @@ static void phonon_load(void)
     LOAD_FUNC(iplBinauralEffectRelease);
 #undef LOAD_FUNC
 
-    /* Not in the list above, which fails the whole load on a missing symbol:
-     * without it the tail countdown falls back to a fixed two blocks. */
+    /* Not in the list above, which fails the whole load on a missing symbol. */
     p_iplBinauralEffectGetTailSize = dlsym(phonon_handle, "iplBinauralEffectGetTailSize");
 
     return;
@@ -161,7 +160,7 @@ fail:
     phonon_handle = NULL;
 }
 
-/* One engine per stream; the PE side holds the stream lock across every call
+/* One engine per stream. The PE side holds the stream lock across every call
  * that touches it, so nothing here locks.  Streams run concurrently, so this
  * struct holds no shared state.  init and release are exclusive by
  * construction: the stream is unpublished or already at refcount zero. */
@@ -171,7 +170,7 @@ struct spatial_engine
     IPLHRTF hrtf;
     IPLAudioSettings audio;
     IPLBinauralEffect effects[SPATIAL_MAX_SLOTS];
-    /* per-slot count of silent blocks still to convolve; skipping a live tail clicks */
+    /* per-slot count of silent blocks still to convolve. Skipping a live tail clicks. */
     unsigned char tail_pending[SPATIAL_MAX_SLOTS];
     unsigned char tail_blocks;  /* tail_pending reload, 0 until libphonon can report it */
     float *scratch;     /* 2 * frames, deinterleaved L then R */
@@ -181,7 +180,7 @@ struct spatial_engine
     float lp_l, lp_r;   /* lowpass state, persists across mix calls */
 };
 
-/* Off for 0, n, f and off; on for anything else. */
+/* Off for 0, n, f and off, on for anything else. */
 static int bass_env_on(const char *v)
 {
     return !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F' ||
@@ -198,8 +197,8 @@ static NTSTATUS spatial_init(void *args)
     pthread_once(&phonon_once, phonon_load);
     if (!phonon_handle) return STATUS_NOT_SUPPORTED;
 
-    /* IPLAudioSettings takes both as int, and scratch is 2 * frames floats;
-     * the size_t cast below is not enough on a 32-bit unix side */
+    /* IPLAudioSettings takes both as int, and scratch is 2 * frames floats.
+     * The size_t cast below is not enough on a 32-bit unix side. */
     if (!params->frames || !params->rate || params->rate > INT_MAX ||
         params->frames > INT_MAX / (UINT)(2 * sizeof(float)))
         return STATUS_INVALID_PARAMETER;
@@ -248,7 +247,7 @@ static NTSTATUS spatial_init(void *args)
         float g = gain && gain[0] ? (float)atof(gain) : 0.48f;
 
         /* the one-pole state persists across mix calls, so a NaN or a negative
-         * coefficient would poison every later sample; NaN fails every ordered
+         * coefficient would poison every later sample. NaN fails every ordered
          * compare, hence the negated forms */
         if (!(g >= 0.0f)) g = 0.0f;
         if (g > 1.0f) g = 1.0f;
@@ -340,7 +339,7 @@ static int buffer_is_silent(const float *p, UINT frames)
 }
 
 /* iplBinauralEffectApply never stops returning TAILREMAINING, so the tail length
- * comes from iplBinauralEffectGetTailSize; 2 blocks covers the 544-sample tail at
+ * comes from iplBinauralEffectGetTailSize. 2 blocks covers the 544-sample tail at
  * 480 frames when the size is unavailable. */
 #define SPATIAL_TAIL_BLOCKS 2
 
@@ -390,8 +389,8 @@ static NTSTATUS spatial_mix(void *args)
                     objs[i].pos[2] * objs[i].pos[2]);
         if (len > 0.0f)
         {
-            /* ISpatialAudioObject::SetPosition and Steam Audio use the same
-             * listener-space convention (+x right, +y up, -z ahead) */
+            /* ISpatialAudioObject::SetPosition uses the same listener space as
+             * Steam Audio. */
             effect_params.direction.x = objs[i].pos[0] / len;
             effect_params.direction.y = objs[i].pos[1] / len;
             effect_params.direction.z = objs[i].pos[2] / len;
@@ -411,7 +410,7 @@ static NTSTATUS spatial_mix(void *args)
         in.numSamples = params->frames;
         in.data = &in_data;
 
-        /* Steam Audio effects cannot process in place; the output is always
+        /* Steam Audio effects cannot process in place. The output is always
          * the separate scratch buffer. */
         out_data[0] = engine->scratch;
         out_data[1] = engine->scratch + params->frames;
