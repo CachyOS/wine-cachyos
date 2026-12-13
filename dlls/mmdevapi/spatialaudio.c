@@ -172,8 +172,8 @@ static BOOL object_formats_compatible(const WAVEFORMATEX *fmt1, const WAVEFORMAT
            fmt1->wBitsPerSample == fmt2->wBitsPerSample;
 }
 
-/* Windows' shape validator, run before any support test: only the extensible
- * arm checks wBitsPerSample and nBlockAlign; dwChannelMask is never read. */
+/* Windows' shape validator: only the extensible arm checks wBitsPerSample and
+ * nBlockAlign, and dwChannelMask is never read. */
 static HRESULT validate_wave_format_ex(const WAVEFORMATEX *fmt)
 {
     UINT32 prod;
@@ -196,9 +196,8 @@ static HRESULT validate_wave_format_ex(const WAVEFORMATEX *fmt)
         if(fmt->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
             return E_INVALIDARG;
 
-        /* Only the two known subformats are examined; anything else is
-         * accepted on the prologue alone, so none of the tests below run for
-         * it. */
+        /* Only the two known subformats are examined. Any other subformat skips the
+         * tests below. */
         pcm = IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM);
         if(!pcm && !IsEqualGUID(&ext->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT))
             return S_OK;
@@ -537,7 +536,6 @@ static HRESULT WINAPI SAO_SetVolume(ISpatialAudioObject *iface, float vol)
         return SPTLAUDCLNT_E_RESOURCES_INVALIDATED;
     }
 
-    /* NaN passes the range test; keep the gain finite. */
     This->volume = isfinite(vol) ? vol : 0.0f;
 
     LeaveCriticalSection(&This->sa_stream->lock);
@@ -708,7 +706,7 @@ static HRESULT WINAPI SAORS_Reset(ISpatialAudioObjectRenderStream *iface)
     EnterCriticalSection(&This->lock);
 
     /* Windows' Reset leaves an open pass open. IAudioClient::Reset refuses
-     * while a packet is held, so drop it and reacquire; mixing only happens
+     * while a packet is held, so drop it and reacquire. Mixing only happens
      * in End. */
     pass_open = This->update_frames != ~0 && This->update_frames > 0;
     if(pass_open)
@@ -783,8 +781,8 @@ static HRESULT WINAPI SAORS_BeginUpdatingAudioObjects(ISpatialAudioObjectRenderS
         FIXME("Zero frame update.\n");
     }
 
-    /* Windows reports the per-pass grant, not the remaining capacity;
-     * activation is the gate. */
+    /* Windows reports the per-pass grant, not the remaining capacity.
+     * Activation is the gate. */
     *dyn_count = This->dyn_max;
     *frames = This->update_frames;
 
@@ -794,10 +792,9 @@ static HRESULT WINAPI SAORS_BeginUpdatingAudioObjects(ISpatialAudioObjectRenderS
 }
 
 /* canonical 7.1.4 bed directions plus the bottom quad and back-center, in Steam
- * Audio listener space (+x right, +y up, -z ahead); fronts and backs sit 30
- * degrees off centre (0.5, 0.866), the height layer 45 degrees up (0.707);
- * returns FALSE for the only non-directional channel (LFE), which bypasses the
- * HRTF and sums equally to both ears. */
+ * Audio listener space. Fronts and backs sit 30 degrees off centre, the height
+ * layer 45 degrees up. Returns FALSE for the only non-directional channel (LFE),
+ * which bypasses the HRTF and sums equally to both ears. */
 static BOOL bed_object_position(AudioObjectType type, float pos[3])
 {
     switch(type){
@@ -833,7 +830,7 @@ static void mix_lfe_object(SpatialAudioStreamImpl *stream, SpatialAudioObjectImp
     }
 }
 
-/* No SPEAKER_BOTTOM_* bits exist; Windows folds each bottom channel into its
+/* No SPEAKER_BOTTOM_* bits exist. Windows folds each bottom channel into its
  * nearest neighbour at -3 dB. */
 #define SPATIAL_BOTTOM_FOLD 0.70794576f
 
@@ -868,8 +865,8 @@ static void mix_static_object(SpatialAudioStreamImpl *stream, SpatialAudioObject
     }
 }
 
-/* lateral equal-power pan; front/back and elevation collapse onto the x axis,
- * pi/4 maps p in [-1, 1] onto [0, pi/2]; the HRTF backend replaces this mixer */
+/* lateral equal-power pan: front/back and elevation collapse onto the x axis,
+ * pi/4 maps p in [-1, 1] onto [0, pi/2]. The HRTF backend replaces this mixer. */
 static void mix_dynamic_object(SpatialAudioStreamImpl *stream, SpatialAudioObjectImpl *object)
 {
     float len, p, gl, gr;
@@ -891,7 +888,7 @@ static void mix_dynamic_object(SpatialAudioStreamImpl *stream, SpatialAudioObjec
 }
 
 /* Compensates the HRTF stage's per-object power gain, about +2.85 dB against
- * the reference renderer; applied only to engine-bound objects. */
+ * the reference renderer. Applied only to engine-bound objects. */
 #define SPATIAL_HRTF_PAD 0.72027775f
 
 static HRESULT WINAPI SAORS_EndUpdatingAudioObjects(ISpatialAudioObjectRenderStream *iface)
@@ -912,7 +909,7 @@ static HRESULT WINAPI SAORS_EndUpdatingAudioObjects(ISpatialAudioObjectRenderStr
     if(This->update_frames > 0){
         struct spatial_mix_object mix_objs[SPATIAL_MAX_SLOTS];
         UINT32 mix_count = 0, i;
-        /* Set by every mixer that writes to dyn_left/dyn_right; only
+        /* Set by every mixer that writes to dyn_left/dyn_right. Only
          * mix_static_object writes anywhere else. */
         BOOL bus_dirty = FALSE;
 
@@ -977,9 +974,8 @@ static HRESULT WINAPI SAORS_EndUpdatingAudioObjects(ISpatialAudioObjectRenderStr
             }
         }
 
-        /* Hard-clip the two bus channels when something summed into them this
-         * tick. The static path is one-to-one and stays untouched, so
-         * passthrough remains transparent. */
+        /* Only the two bus channels are clipped. The static path is one-to-one
+         * and left alone, so passthrough stays transparent. */
         if(bus_dirty){
             UINT32 nch = This->stream_fmtex.Format.nChannels;
 
@@ -1015,7 +1011,7 @@ static HRESULT WINAPI SAORS_EndUpdatingAudioObjects(ISpatialAudioObjectRenderStr
             WARN("ReleaseBuffer failed: %08lx\n", hr);
     }
 
-    /* Cleared on every path as on Windows; the ReleaseBuffer failure is
+    /* Cleared on every path as on Windows. The ReleaseBuffer failure is
      * returned so an endpoint loss is reported here. */
     This->update_frames = ~0;
 
@@ -1186,8 +1182,8 @@ static HRESULT WINAPI SAC_GetStaticObjectPosition(ISpatialAudioClient *iface,
     if(!x || !y || !z)
         return E_INVALIDARG;
 
-    /* The same directions the HRTF mixer renders each bed channel to;
-     * non-directional types (LFE) report the listener origin. */
+    /* The same directions the HRTF mixer renders each bed channel to.
+     * Non-directional types (LFE) report the listener origin. */
     bed_object_position(type, pos);
     *x = pos[0];
     *y = pos[1];
@@ -1206,8 +1202,8 @@ static HRESULT WINAPI SAC_GetNativeStaticObjectTypeMask(ISpatialAudioClient *ifa
     if(!mask)
         return E_INVALIDARG;
 
-    /* Every static type the bed mixer can place. 0x3fffe is also what Windows
-     * reports for an unrecognised encoder. */
+    /* Every static type the bed mixer can place. Windows reports 0xffffe, which
+     * adds two types this mixer cannot render. */
     *mask = AudioObjectType_FrontLeft | AudioObjectType_FrontRight |
             AudioObjectType_FrontCenter | AudioObjectType_LowFrequency |
             AudioObjectType_SideLeft | AudioObjectType_SideRight |
@@ -1414,7 +1410,7 @@ static HRESULT activate_stream(SpatialAudioStreamImpl *stream)
     }
 
     /* HRTF-virtualize a surround bed only into a stereo endpoint (a headphone
-     * target); real multichannel endpoints keep the passthrough downmix. */
+     * target). Real multichannel endpoints keep the passthrough downmix. */
     stream->virtualize_bed = stream->sa_client->dyn_budget && dev_ch && dev_ch <= 2 && bed_ch > 2;
 
     stream->stream_fmtex.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
@@ -1508,7 +1504,7 @@ static HRESULT WINAPI SAC_ActivateSpatialAudioStream(ISpatialAudioClient *iface,
         SpatialAudioStreamImpl *obj;
 
         /* Windows accepts the v1 struct or v1 plus the UINT32 that
-         * SpatialAudioObjectRenderStreamActivationParams2 adds; the v2 tail
+         * SpatialAudioObjectRenderStreamActivationParams2 adds. The v2 tail
          * is not parsed. */
         if(prop->vt != VT_BLOB || !prop->blob.pBlobData ||
                 (prop->blob.cbSize != sizeof(SpatialAudioObjectRenderStreamActivationParams) &&
