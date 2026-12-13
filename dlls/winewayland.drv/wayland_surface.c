@@ -1519,7 +1519,7 @@ static void wayland_client_surface_update_offscreen(struct wayland_client_surfac
     if (!(data = wayland_win_data_get(toplevel))) offscreen = TRUE;
     else
     {
-        if (data->shaped) offscreen = TRUE;
+        if (data->shaped && !data->is_fullscreen) offscreen = TRUE;
         wayland_win_data_release(data);
     }
 
