@@ -487,6 +487,12 @@ static void test_audio_object_buffers(void)
 
         hr = ISpatialAudioObject_SetVolume(sao[i], 0.5f);
         ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected setting the volume of an invalidated object to fail: 0x%08lx\n", hr);
+
+        hr = ISpatialAudioObject_SetEndOfStream(sao[i], 0);
+        ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected ending an ended object to fail: 0x%08lx\n", hr);
+
+        hr = ISpatialAudioObject_SetEndOfStream(sao[i], frame_count + 1);
+        ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected the ended state to be checked before the frame count: 0x%08lx\n", hr);
     }
 
     hr = ISpatialAudioObjectRenderStream_EndUpdatingAudioObjects(sas);
@@ -510,6 +516,9 @@ static void test_audio_object_buffers(void)
     hr = ISpatialAudioObject_IsActive(sao[0], &is_active);
     ok(hr == S_OK, "got hr %#lx.\n", hr);
     ok(!is_active, "got %d.\n", is_active);
+
+    hr = ISpatialAudioObject_SetEndOfStream(sao[0], 0);
+    ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected ending an object ended in an earlier pass to fail: 0x%08lx\n", hr);
 
     hr = ISpatialAudioObjectRenderStream_EndUpdatingAudioObjects(sas);
     ok(hr == S_OK, "got %#lx.\n", hr);
@@ -569,6 +578,16 @@ static void test_audio_object_buffers(void)
     hr = ISpatialAudioObject_IsActive(sao[0], &is_active);
     ok(hr == S_OK, "got hr %#lx.\n", hr);
     ok(!is_active, "got %d.\n", is_active);
+
+    hr = WaitForSingleObject(event, 200);
+    ok(hr == WAIT_OBJECT_0, "Expected event to be flagged: 0x%08lx\n", hr);
+    hr = ISpatialAudioObjectRenderStream_BeginUpdatingAudioObjects(sas, &dyn_object_count,
+            &frame_count);
+    ok(hr == S_OK, "got %#lx.\n", hr);
+    hr = ISpatialAudioObject_SetEndOfStream(sao[0], 0);
+    ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected ending an implicitly ended object to fail: 0x%08lx\n", hr);
+    hr = ISpatialAudioObjectRenderStream_EndUpdatingAudioObjects(sas);
+    ok(hr == S_OK, "got %#lx.\n", hr);
 
     ISpatialAudioObject_Release(sao[0]);
 
