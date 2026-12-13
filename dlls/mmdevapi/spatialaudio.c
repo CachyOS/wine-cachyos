@@ -432,6 +432,11 @@ static HRESULT WINAPI SAO_SetEndOfStream(ISpatialAudioObject *iface, UINT32 fram
         LeaveCriticalSection(&This->sa_stream->lock);
         return SPTLAUDCLNT_E_OUT_OF_ORDER;
     }
+    /* Windows tests the ended state before the frame count. */
+    if(!This->is_active){
+        LeaveCriticalSection(&This->sa_stream->lock);
+        return SPTLAUDCLNT_E_RESOURCES_INVALIDATED;
+    }
     if(frames > This->sa_stream->update_frames){
         LeaveCriticalSection(&This->sa_stream->lock);
         /* Windows rejects an over-long count and keeps the object active. */
@@ -439,10 +444,8 @@ static HRESULT WINAPI SAO_SetEndOfStream(ISpatialAudioObject *iface, UINT32 fram
                 frames, This->sa_stream->update_frames);
         return E_INVALIDARG;
     }
-    if(This->is_active){
-        This->eos_frames = frames;
-        This->eos_pending = TRUE;
-    }
+    This->eos_frames = frames;
+    This->eos_pending = TRUE;
     This->is_active = FALSE;
     LeaveCriticalSection(&This->sa_stream->lock);
     return S_OK;
