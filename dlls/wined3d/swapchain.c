@@ -2186,6 +2186,7 @@ HRESULT CDECL wined3d_swapchain_state_resize_target(struct wined3d_swapchain_sta
         }
         x = output_desc.desktop_rect.left;
         y = output_desc.desktop_rect.top;
+        set_window_present_rect(window, x, y, width, height);
     }
 
     wined3d_mutex_unlock();
