@@ -26,7 +26,7 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
-/* Requires libpipewire-0.3 >= 1.2.0 (pw_stream_get_data_loop, pw_loop::name);
+/* Requires libpipewire-0.3 >= 1.2.0 (pw_stream_get_data_loop, pw_loop::name).
  * configure.ac disables the driver on older versions.  Newer entry points must
  * exist in the runtime, not only in the headers: most are static inlines
  * dispatching through a SPA interface, and a missing method silently returns
@@ -104,7 +104,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(pipewire);
 #define PW_MAX_QUANTUM    65536
 
 /* Constrains driver allocations to the 32-bit address space for WoW64
- * callers; left 0 for native 64-bit processes. */
+ * callers.  Left 0 for native 64-bit processes. */
 static ULONG_PTR zero_bits = 0;
 
 /* Capture slot ownership, see the capture ring in struct pipewire_stream.
@@ -129,8 +129,8 @@ enum cap_slot_state
 
 struct cap_slot
 {
-    UINT32 word;    /* CAP_WORD(sequence, state); only changed by exchange */
-    BOOL disc;      /* audio was lost immediately before this slot; written
+    UINT32 word;    /* CAP_WORD(sequence, state), only changed by exchange */
+    BOOL disc;      /* audio was lost immediately before this slot.  Written
                      * by whoever owns the slot, so it needs no atomicity */
 };
 
@@ -165,8 +165,8 @@ struct pipewire_stream
     struct spa_hook stream_listener;
     struct spa_audio_info_raw info;
     UINT32 frame_size;
-    UINT32 rate_connected; /* negotiated stream rate; SPA_PROP_rate is absolute vs this */
-    char last_error[128]; /* set on ERROR callback; emitted once from Wine path */
+    UINT32 rate_connected; /* negotiated stream rate.  SPA_PROP_rate is absolute vs this */
+    char last_error[128]; /* set on ERROR callback, emitted once from Wine path */
     BOOL pending_error;
     UINT32 disconnect;    /* atomic, set once: 1 + AudioSessionDisconnectReason */
 
@@ -182,7 +182,7 @@ struct pipewire_stream
     BOOL started; /* atomic: control release-stores, process callback load-acquires */
     SIZE_T bufsize_frames, real_bufsize_bytes, period_bytes;
     /* lcl_* is the application side and pa_* the process-callback reader
-     * (pulse.c names).  pa_held_bytes is shared through atomics; control
+     * (pulse.c names).  pa_held_bytes is shared through atomics.  Control
      * paths reach the callback's pa_offs_bytes only through the data loop. */
     SIZE_T lcl_offs_bytes, pa_offs_bytes;
     SIZE_T tmp_buffer_bytes, held_bytes, pa_held_bytes;
@@ -858,7 +858,7 @@ static BOOL spa_plugin_dir_usable(const char *dir)
  * SPA_PLUGIN_DIR may come from a parent of another architecture.
  *
  * setenv/unsetenv race a concurrent getenv on an application thread, formally
- * UB but memory-safe on glibc; libpipewire only reads these through getenv. */
+ * UB but memory-safe on glibc.  libpipewire only reads these through getenv. */
 static void pipewire_set_plugin_dirs(void)
 {
     Dl_info info;
@@ -1199,8 +1199,8 @@ static void watch_bump(void)
     pthread_cond_broadcast(&watch_cond);
 }
 
-/* The loop thread may get here before watch_start has initialized the cond;
- * nobody can be waiting on it then. */
+/* The loop thread may get here before watch_start has initialized the cond.
+ * Nobody can be waiting on it then. */
 static void disconnect_bump(void)
 {
     __atomic_add_fetch(&disconnect_generation, 1, __ATOMIC_RELEASE);
@@ -1690,7 +1690,7 @@ static void on_probe_registry_global(void *data, uint32_t id, uint32_t permissio
         struct probe_node *pn, *dup;
         EDataFlow flow;
 
-        /* An empty node.name would alias the synthetic default endpoint;
+        /* An empty node.name would alias the synthetic default endpoint.
          * winepulse rejects it too. */
         if (!media_class || !node_name || !node_name[0])
             return;
@@ -1738,7 +1738,7 @@ static void on_probe_registry_global(void *data, uint32_t id, uint32_t permissio
         list_add_tail(&p->nodes, &pn->entry);
         p->n_nodes++;
 
-        /* EnumFormat carries the real channel layout; the params arrive
+        /* EnumFormat carries the real channel layout.  The params arrive
          * during the sync round-trips. */
         pn->proxy = pw_registry_bind(p->registry, id, PW_TYPE_INTERFACE_Node, PW_VERSION_NODE, 0);
         if (pn->proxy)
@@ -1876,7 +1876,7 @@ static const struct pw_core_events probe_core_events = {
     .error = on_probe_core_error,
 };
 
-/* Round-trip the core; must be called with the loop lock held. */
+/* Called with the loop lock held. */
 static void probe_roundtrip(struct probe *p)
 {
     if (p->core_error)
@@ -1908,7 +1908,7 @@ static void add_default_device(struct list *list, EndpointFormFactor form, const
             if (!strcmp(dev->pw_name, match)) { def_src = dev; break; }
     }
     /* calloc: the placeholder has no bus or vendor ids.  +1 for the empty
-     * pw_name; the full struct size keeps -Warray-bounds quiet. */
+     * pw_name.  The full struct size keeps -Warray-bounds quiet. */
     if (!(def = calloc(1, sizeof(*def) + 1)))
         return;
     /* Burnout Paradise Remastered crashes on a device name with no space,
@@ -2230,7 +2230,7 @@ static void probe_teardown(struct probe *p)
     }
 }
 
-/* FALSE when no probe connection could be made; p then holds nothing to free. */
+/* FALSE when no probe connection could be made, with nothing in p to free. */
 static BOOL run_probe(struct probe *p)
 {
     memset(p, 0, sizeof(*p));
@@ -2486,7 +2486,7 @@ static NTSTATUS endpoint_change_wait(void *args)
         watch_wait_until(min(now + WATCH_SLICE_NS, deadline));
     }
 
-    /* A device arrives as a burst of globals; refresh once it settles. */
+    /* A device arrives as a burst of globals, so refresh once it settles. */
     first = monotonic_ns();
     for (;;)
     {
@@ -2596,8 +2596,8 @@ static NTSTATUS pipewire_get_endpoint_ids(void *args)
 
 /* A loopback capture targets a sink, so an eCapture lookup that misses falls
  * back to the render list, whose format and period describe the loopback.
- * Called with device_lists_mutex held; the entry is valid only while it stays
- * held. */
+ * Called with device_lists_mutex held.  The entry is valid only while it
+ * stays held. */
 static struct pw_phys_device *find_device(EDataFlow flow, const char *name)
 {
     struct list *list = (flow == eRender) ? &g_render_devices : &g_capture_devices;
@@ -3154,7 +3154,6 @@ static void on_stream_process(void *data)
         __atomic_add_fetch(&stream->bad_buffer_count, 1, __ATOMIC_RELAXED);
         if (stream->dataflow == eCapture)
         {
-            /* Discarded audio: flag the next published slot. */
             stream->cap_lost = TRUE;
         }
         pw_stream_queue_buffer(stream->pw, b);
@@ -3452,7 +3451,7 @@ static HRESULT pipewire_stream_connect(struct pipewire_stream *stream, const cha
     }
     pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%u/%u",
                        (UINT32)period_frames, stream->info.rate);
-    /* The synthetic default endpoint has an empty name; leaving target.object
+    /* The synthetic default endpoint has an empty name.  Leaving target.object
      * unset there lets PIPEWIRE_NODE route it, as libpipewire does itself.
      * A named endpoint's stream must fail when that node is missing, as it does
      * on Windows, instead of being linked to another sink by the session
@@ -3718,8 +3717,7 @@ static NTSTATUS pipewire_create_stream(void *args)
         BOOL ok = params->duration >= 0 && stream->info.rate &&
                   (UINT64)params->duration <= (UINT64_MAX - 9999999) / stream->info.rate;
 
-        /* Ceiling of duration * rate / 1e7; the check above rules out a
-         * wrapped product. */
+        /* The check above rules out a wrapped product. */
         if (ok)
         {
             frames = ((UINT64)params->duration * stream->info.rate + 9999999) / 10000000;
@@ -3822,8 +3820,6 @@ static NTSTATUS pipewire_create_stream(void *args)
                 data += stream->period_bytes;
             }
 
-            /* Staging ring carved into period-sized slots with the state
-             * array appended. */
             stream->cap_n_slots = stream->real_bufsize_bytes / stream->period_bytes;
             stream->capture_ring_size = stream->real_bufsize_bytes;
             if (!aligned_tail(stream->capture_ring_size, _Alignof(struct cap_slot),
@@ -3980,7 +3976,6 @@ static struct cap_slot *cap_claim_slot(struct pipewire_stream *stream, UINT32 *o
             *out_seq = CAP_SEQ(best_word);
             return &stream->cap_slots[best];
         }
-        /* The producer evicted it first; rescan. */
     }
     return NULL;
 }
@@ -4017,7 +4012,7 @@ static void pipewire_read(struct pipewire_stream *stream)
         }
         NtQueryPerformanceCounter(&stamp, NULL);
         p->qpcpos = stamp.QuadPart;
-        /* A skipped sequence means an eviction just before this slot;
+        /* A skipped sequence means an eviction just before this slot.
          * slot->disc covers losses that remove no sequence.  cap_next_seq
          * starts at zero so slots evicted before the first claim count too. */
         p->discont = slot->disc || seq != stream->cap_next_seq;
@@ -4337,7 +4332,7 @@ static int stream_loop_locked(struct pipewire_stream *stream, spa_invoke_func_t 
     return pw_loop_invoke(data_loop, fn, 0, NULL, 0, true, stream);
 }
 
-/* The device is gone only when the stream object itself is; a loop that could
+/* The device is gone only when the stream object itself is.  A loop that could
  * not be reached is a transient service failure and the ring is intact. */
 static HRESULT ring_op_hresult(int res)
 {
@@ -4360,7 +4355,7 @@ static void ring_op_failed(struct pipewire_stream *stream, unsigned int op,
          "operation was abandoned and the ring is unchanged.\n", stream, what, res);
 }
 
-/* The render ring's read cursor belongs to the process callback; these run
+/* The render ring's read cursor belongs to the process callback.  These run
  * through stream_loop_locked so the callback cannot be in flight. */
 static int do_reset_ring(struct spa_loop *loop, bool async, uint32_t seq,
                          const void *data, size_t size, void *user_data)
@@ -5031,9 +5026,7 @@ static NTSTATUS pipewire_get_loopback_capture_device(void *args)
     const char *sink;
     UINT32 needed;
 
-    /* Resolve the render device string to a concrete sink node name; an
-     * empty string means the session-manager default sink.  create_stream
-     * then sets PW_KEY_STREAM_CAPTURE_SINK for that name. */
+    /* create_stream sets PW_KEY_STREAM_CAPTURE_SINK to the sink name returned here. */
     pthread_mutex_lock(&device_lists_mutex);
     if (device && device[0])
     {
