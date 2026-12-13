@@ -441,6 +441,13 @@ static void test_audio_object_buffers(void)
     hr = ISpatialAudioObject_SetVolume(sao[0], 0.5f);
     ok(hr == SPTLAUDCLNT_E_OUT_OF_ORDER, "Expected setting the volume at this point won't be allowed: 0x%08lx\n", hr);
 
+    buffer = (BYTE *)0xdeadbeef;
+    buffer_length = 0xdeadbeef;
+    hr = ISpatialAudioObject_GetBuffer(sao[0], &buffer, &buffer_length);
+    ok(hr == SPTLAUDCLNT_E_OUT_OF_ORDER, "Expected getting a buffer at this point won't be allowed: 0x%08lx\n", hr);
+    ok(!buffer, "Expected a NULL buffer, got %p\n", buffer);
+    ok(!buffer_length, "Expected a zero buffer length, got %u\n", buffer_length);
+
     hr = WaitForSingleObject(event, 200);
     ok(hr == WAIT_OBJECT_0, "Expected event to be flagged: 0x%08lx\n", hr);
 
@@ -482,8 +489,12 @@ static void test_audio_object_buffers(void)
         ok(hr == S_OK, "got hr %#lx.\n", hr);
         ok(!is_active, "got %d.\n", is_active);
 
+        buffer = (BYTE *)0xdeadbeef;
+        buffer_length = 0xdeadbeef;
         hr = ISpatialAudioObject_GetBuffer(sao[i], &buffer, &buffer_length);
         ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected audio object to be invalidated: 0x%08lx\n", hr);
+        ok(!buffer, "Expected a NULL buffer, got %p\n", buffer);
+        ok(!buffer_length, "Expected a zero buffer length, got %u\n", buffer_length);
 
         hr = ISpatialAudioObject_SetVolume(sao[i], 0.5f);
         ok(hr == SPTLAUDCLNT_E_RESOURCES_INVALIDATED, "Expected setting the volume of an invalidated object to fail: 0x%08lx\n", hr);
