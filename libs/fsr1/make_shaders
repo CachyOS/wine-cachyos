@@ -46,15 +46,19 @@ def compile_shader(job: ShaderJob):
         exit(1)
 
 
+def embed_source(job, header):
+    header.write("/*\n")
+    with open(job.name + job.suffix) as job_file:
+        header.write(job_file.read().replace("#include", "//#include"))
+    header.write("*/\n")
+
+
 def generate_header(job, spv_file: str, header: typing.TextIO):
     if not os.path.isfile(spv_file):
         print("The file {0} does not exist.".format(spv_file))
         exit(1)
 
-    header.write("/*\n")
-    with open(job.name + job.suffix) as job_file:
-        header.write(job_file.read().replace("#include", "//#include"))
-    header.write("*/\n")
+    # embed_source(job, header)
 
     spv_size = os.path.getsize(spv_file)
     if spv_size % 4:
