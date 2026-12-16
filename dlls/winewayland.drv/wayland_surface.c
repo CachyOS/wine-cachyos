@@ -1598,7 +1598,8 @@ static BOOL wayland_surface_ensure_contents(struct wayland_surface *surface, BOO
     /* overwrite the window contents with a transparent buffer for a few reasons:
      * 1. fullscreen window black background
      * 2. avoid alpha blending between client surface and toplevel */
-    if (surface->ensured_contents != WAYLAND_SURFACE_ENSURED_DUMMY_BUFFER &&
+    if ((surface->ensured_contents != WAYLAND_SURFACE_ENSURED_DUMMY_BUFFER ||
+         (fullscreen && !surface->ensured_fullscreen)) &&
         (fullscreen || (toplevel && EqualRect(&surface->window.client_rect, window))))
         needs_contents = WAYLAND_SURFACE_ENSURED_DUMMY_BUFFER;
 
@@ -1642,6 +1643,7 @@ static BOOL wayland_surface_ensure_contents(struct wayland_surface *surface, BOO
     wayland_shm_buffer_unref(dummy_shm_buffer);
     wl_surface_commit(surface->wl_surface);
     surface->ensured_contents = WAYLAND_SURFACE_ENSURED_DUMMY_BUFFER;
+    surface->ensured_fullscreen = fullscreen;
     NtGdiDeleteObjectApp(damage);
 
     return FALSE;
