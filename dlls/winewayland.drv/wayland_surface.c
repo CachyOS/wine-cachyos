@@ -1592,7 +1592,8 @@ static BOOL wayland_surface_ensure_contents(struct wayland_surface *surface, BOO
     struct wayland_shm_buffer *dummy_shm_buffer;
     HRGN damage;
 
-    fullscreen = NtUserGetPresentRect(hwnd, &dummy, 0);
+    fullscreen = NtUserGetPresentRect(hwnd, &dummy, 0) ||
+                 (surface->current.state & WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN);
     format = fullscreen ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888;
 
     /* overwrite the window contents with a transparent buffer for a few reasons:
