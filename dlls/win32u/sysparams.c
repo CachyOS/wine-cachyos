@@ -2523,7 +2523,7 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
     BOOL lite;
     float sharpness;
 
-    static SIZE fsr_sizes[4] = {0};
+    SIZE fsr_sizes[4] = {0};
     SIZE fsr_custom_size = {0, 0};
     UINT fsr_single_mode = 1;
     const BOOL is_fsr = fs_hack_is_fsr(&lite, &sharpness);
@@ -2538,13 +2538,10 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
 
     if ( is_fsr )
     {
-        if ( !fsr_sizes[0].cx || !fsr_sizes[0].cy )
-        {
-            fsr_sizes[0] = get_fsr_size(max_size, 2.0f);   /* FSR Performance */
-            fsr_sizes[1] = get_fsr_size(max_size, 1.7f);   /* FSR Balanced */
-            fsr_sizes[2] = get_fsr_size(max_size, 1.5f);   /* FSR Quality */
-            fsr_sizes[3] = get_fsr_size(max_size, 1.3f);   /* FSR Ultra Quality */
-        }
+        fsr_sizes[0] = get_fsr_size(max_size, 2.0f);   /* FSR Performance */
+        fsr_sizes[1] = get_fsr_size(max_size, 1.7f);   /* FSR Balanced */
+        fsr_sizes[2] = get_fsr_size(max_size, 1.5f);   /* FSR Quality */
+        fsr_sizes[3] = get_fsr_size(max_size, 1.3f);   /* FSR Ultra Quality */
         if ( !is_custom_mode && is_single_mode ) fsr_custom_size = fsr_sizes[fsr_single_mode];
     }
 
