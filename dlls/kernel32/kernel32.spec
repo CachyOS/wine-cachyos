@@ -373,7 +373,7 @@
 @ stdcall DeleteFileTransactedW(wstr ptr)
 @ stdcall -import DeleteFileW(wstr)
 @ stdcall -import DeleteProcThreadAttributeList(ptr)
-# @ stub DisableThreadProfiling
+@ stdcall DisableThreadProfiling(long)
 @ stdcall DisassociateCurrentThreadFromCallback(ptr) NTDLL.TpDisassociateCallback
 @ stdcall DiscardVirtualMemory(ptr long) kernelbase.DiscardVirtualMemory
 @ stdcall DeleteSynchronizationBarrier(ptr)
@@ -395,7 +395,7 @@
 # @ stub DosPathToSessionPathW
 @ stdcall DuplicateConsoleHandle(long long long long)
 @ stdcall -import DuplicateHandle(long long long ptr long long long)
-# @ stub EnableThreadProfiling
+@ stdcall EnableThreadProfiling(long long int64 ptr)
 @ stdcall EncodePointer(ptr) NTDLL.RtlEncodePointer
 @ stdcall EncodeSystemPointer(ptr) NTDLL.RtlEncodeSystemPointer
 @ stdcall EndUpdateResourceA(long long)
@@ -1213,7 +1213,7 @@
 # @ stub QueryProcessAffinityUpdateMode
 @ stdcall -import QueryProcessCycleTime(long ptr)
 @ stdcall -import QueryThreadCycleTime(long ptr)
-# @ stub QueryThreadProfiling
+@ stdcall QueryThreadProfiling(long ptr)
 @ stdcall -import QueryThreadpoolStackInformation(ptr ptr)
 @ stdcall -arch=win64 QueryUmsThreadInformation(ptr long ptr long ptr)
 @ stdcall -import QueryUnbiasedInterruptTime(ptr)
@@ -1239,7 +1239,7 @@
 @ stdcall -import ReadFileEx(long ptr long ptr ptr)
 @ stdcall -import ReadFileScatter(long ptr long ptr ptr)
 @ stdcall -import ReadProcessMemory(long ptr ptr long ptr)
-# @ stub ReadThreadProfilingData
+@ stdcall ReadThreadProfilingData(long long ptr)
 @ stdcall -private -import RegCloseKey(long)
 @ stdcall -private -import RegCreateKeyExA(long str long ptr long long ptr ptr ptr)
 @ stdcall -private -import RegCreateKeyExW(long wstr long ptr long long ptr ptr ptr)

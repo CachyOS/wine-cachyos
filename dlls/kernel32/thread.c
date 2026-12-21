@@ -158,3 +158,39 @@ DWORD WINAPI KERNEL32_GetCurrentThreadId(void)
 {
     return HandleToULong(NtCurrentTeb()->ClientId.UniqueThread);
 }
+
+/***********************************************************************
+ *		EnableThreadProfiling (KERNEL32.@)
+ */
+DWORD WINAPI EnableThreadProfiling( HANDLE thread, DWORD flags, DWORD64 hw_counters, HANDLE *data )
+{
+    FIXME( "(%p %#lx %s %p): stub\n", thread, flags, wine_dbgstr_longlong(hw_counters), data );
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *		DisableThreadProfiling (KERNEL32.@)
+ */
+DWORD WINAPI DisableThreadProfiling( HANDLE data )
+{
+    FIXME( "(%p): stub\n", data );
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *		QueryThreadProfiling (KERNEL32.@)
+ */
+DWORD WINAPI QueryThreadProfiling( HANDLE thread, BOOLEAN *enabled )
+{
+    FIXME( "(%p %p): stub\n", thread, enabled );
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
+
+/***********************************************************************
+ *		ReadThreadProfilingData (KERNEL32.@)
+ */
+DWORD WINAPI ReadThreadProfilingData( HANDLE data, DWORD flags, PERFORMANCE_DATA *perf )
+{
+    FIXME( "(%p %#lx %p): stub\n", data, flags, perf );
+    return ERROR_CALL_NOT_IMPLEMENTED;
+}
