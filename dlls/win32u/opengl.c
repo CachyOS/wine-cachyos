@@ -3440,8 +3440,7 @@ static void display_funcs_init(void)
     struct egl_platform *egl, *next;
     UINT status;
 
-    const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
-    fshack_enabled = !env || !atoi( env );
+    fshack_enabled = enable_fullscreen_hack();
 
     if (egl_init( &driver_funcs )) TRACE( "Initialized EGL library\n" );
 

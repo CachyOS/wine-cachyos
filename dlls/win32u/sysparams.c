@@ -2333,7 +2333,28 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
     ctx->monitor_count++;
 }
 
-static struct fs_hack_upscaler_options upscaler_options;
+BOOL enable_fullscreen_hack(void)
+{
+    static int disable_fshack = -1;
+
+    if (disable_fshack == -1)
+    {
+        const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
+        disable_fshack = env && atoi( env );
+    }
+    return !disable_fshack;
+}
+
+static struct fs_hack_upscaler_options upscaler_options =
+{
+    .initialized = FALSE,
+    .type = FS_HACK_UPSCALER_BLIT,
+    .sharpness = 2,
+    .fp16 = TRUE,
+    .mode = -1,
+    .custom = FALSE,
+    .custom_size = { .cx = 0, .cy = 0 },
+};
 
 /* WINE_FULLSCREEN_UPSCALER_* variables win over the older WINE_FULLSCREEN_FSR_* ones */
 static const char *get_upscaler_env( const char *name, const char *fsr_name )
@@ -2386,10 +2407,7 @@ static void init_upscaler_options(void)
 
     if (options->initialized) return;
 
-    options->type = FS_HACK_UPSCALER_BLIT;
-    options->sharpness = 2;
-    options->fp16 = TRUE;
-    options->mode = -1;
+    if ( !enable_fullscreen_hack() ) goto upscaler_options_exit;
 
     if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
     {
@@ -2400,6 +2418,7 @@ static void init_upscaler_options(void)
     /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
     else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
         options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
+    else goto upscaler_options_exit;
 
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
         options->sharpness = atoi( e );
@@ -2419,6 +2438,7 @@ static void init_upscaler_options(void)
         if ((e = getenv( "WINE_FULLSCREEN_FSR_CUSTOM_MODE" ))) set_upscaler_size( options, e );
     }
 
+upscaler_options_exit:
     WARN( "upscaler: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n", names[options->type],
           options->sharpness, options->fp16 ? "TRUE" : "FALSE", options->mode,
           options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );

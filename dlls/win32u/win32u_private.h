@@ -204,6 +204,8 @@ extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
 extern BOOL get_global_gamma_ramp( void *data );
 extern BOOL set_global_gamma_ramp( void *data );
 
+extern BOOL enable_fullscreen_hack(void);
+
 /* fullscreen hack upscaler, selected with WINE_FULLSCREEN_UPSCALER */
 enum fs_hack_upscaler_type
 {

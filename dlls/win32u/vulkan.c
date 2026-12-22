@@ -5512,8 +5512,7 @@ static void vulkan_init_once(void)
     uint32_t count = 0;
     VkResult res;
 
-    const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
-    fshack_enabled = !env || !atoi( env );
+    fshack_enabled = enable_fullscreen_hack();
 
 #ifdef SONAME_LIBVULKAN
     vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );
