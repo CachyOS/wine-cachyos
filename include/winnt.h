@@ -6850,6 +6850,36 @@ typedef struct _PROCESSOR_NUMBER
     BYTE Reserved;
 } PROCESSOR_NUMBER, *PPROCESSOR_NUMBER;
 
+typedef enum _HARDWARE_COUNTER_TYPE
+{
+    PMCCounter,
+    MaxHardwareCounterType
+} HARDWARE_COUNTER_TYPE, *PHARDWARE_COUNTER_TYPE;
+
+typedef struct _HARDWARE_COUNTER_DATA
+{
+    HARDWARE_COUNTER_TYPE Type;
+    DWORD Reserved;
+    DWORD64 Value;
+} HARDWARE_COUNTER_DATA, *PHARDWARE_COUNTER_DATA;
+
+#define PERFORMANCE_DATA_VERSION 1
+#define MAX_HW_COUNTERS 16
+#define THREAD_PROFILING_FLAG_DISPATCH 0x00000001
+
+typedef struct _PERFORMANCE_DATA
+{
+    WORD Size;
+    BYTE Version;
+    BYTE HwCountersCount;
+    DWORD ContextSwitchCount;
+    DWORD64 WaitReasonBitMap;
+    DWORD64 CycleTime;
+    DWORD RetryCount;
+    DWORD Reserved;
+    HARDWARE_COUNTER_DATA HwCounters[MAX_HW_COUNTERS];
+} PERFORMANCE_DATA, *PPERFORMANCE_DATA;
+
 typedef struct _PROCESSOR_RELATIONSHIP
 {
     BYTE Flags;
