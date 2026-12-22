@@ -57,7 +57,6 @@ static const struct opengl_driver_funcs nulldrv_funcs, *driver_funcs = &nulldrv_
 static struct list devices_egl = LIST_INIT( devices_egl );
 static struct egl_platform display_egl;
 static struct opengl_funcs display_funcs;
-static int fshack_enabled = -1;
 
 static struct wgl_pixel_format *pixel_formats;
 static UINT formats_count, onscreen_count;
