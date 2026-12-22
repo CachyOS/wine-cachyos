@@ -313,6 +313,9 @@ static HRESULT WINAPI IDirectSoundBufferImpl_Play(IDirectSoundBuffer8 *iface, DW
 
 	TRACE("(%p,%08lx,%08lx,%08lx)\n",This,reserved1,reserved2,flags);
 
+	if (DSOUND_BuffersLost(This->device))
+		return DSERR_BUFFERLOST;
+
 	AcquireSRWLockExclusive(&This->lock);
 
 	This->playflags = flags;
@@ -394,6 +397,9 @@ static HRESULT WINAPI IDirectSoundBufferImpl_GetCurrentPosition(IDirectSoundBuff
 
 	TRACE("(%p,%p,%p)\n",This,playpos,writepos);
 
+	if (DSOUND_BuffersLost(This->device))
+		return DSERR_BUFFERLOST;
+
 	AcquireSRWLockShared(&This->lock);
 
 	pos = This->sec_mixpos;
@@ -435,6 +441,9 @@ static HRESULT WINAPI IDirectSoundBufferImpl_GetStatus(IDirectSoundBuffer8 *ifac
 	}
 
 	*status = 0;
+	if (DSOUND_BuffersLost(This->device))
+		return DSERR_BUFFERLOST;
+
 	AcquireSRWLockShared(&This->lock);
 	if ((This->state == STATE_STARTING) || (This->state == STATE_PLAYING)) {
 		*status |= DSBSTATUS_PLAYING;
@@ -698,8 +707,13 @@ static HRESULT WINAPI IDirectSoundBufferImpl_Unlock(IDirectSoundBuffer8 *iface, 
 static HRESULT WINAPI IDirectSoundBufferImpl_Restore(IDirectSoundBuffer8 *iface)
 {
         IDirectSoundBufferImpl *This = impl_from_IDirectSoundBuffer8(iface);
+	static int once;
 
-	FIXME("(%p):stub\n",This);
+	/* Applications call Restore in a loop after DSERR_BUFFERLOST. */
+	if (!once++)
+		FIXME("(%p):stub\n",This);
+	else
+		TRACE("(%p)\n",This);
 	return DS_OK;
 }
 
