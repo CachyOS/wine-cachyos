@@ -2421,7 +2421,7 @@ static void init_upscaler_options(void)
         options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
     else goto upscaler_options_exit;
 
-    if ((e = getenv( "WINE_FULLSCREEN_FSR_FORCE_MODE" ))) options->force_mode = !!strcmp( e, "0" );
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_FORCE_MODE" ))) options->force_mode = !!strcmp( e, "0" );
 
     if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
         options->sharpness = atoi( e );
