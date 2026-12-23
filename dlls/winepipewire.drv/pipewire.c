@@ -1242,10 +1242,24 @@ static void watch_meta_bind(uint32_t id)
     pw_metadata_add_listener(watch_meta, &watch_meta_listener, &watch_meta_events, NULL);
 }
 
+static BOOL node_data_flow(const char *media_class, EDataFlow *flow)
+{
+    if (!media_class)
+        return FALSE;
+    if (!strcmp(media_class, "Audio/Sink"))
+        *flow = eRender;
+    else if (!strcmp(media_class, "Audio/Source") ||
+             !strcmp(media_class, "Audio/Source/Virtual"))
+        *flow = eCapture;
+    else
+        return FALSE;
+    return TRUE;
+}
+
 static void on_watch_global(void *data, uint32_t id, uint32_t permissions, const char *type,
                             uint32_t version, const struct spa_dict *props)
 {
-    const char *media_class;
+    EDataFlow flow;
 
     if (!type || !props)
         return;
@@ -1259,9 +1273,7 @@ static void on_watch_global(void *data, uint32_t id, uint32_t permissions, const
     }
     if (strcmp(type, PW_TYPE_INTERFACE_Node))
         return;
-    if (!(media_class = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS)))
-        return;
-    if (strcmp(media_class, "Audio/Sink") && strcmp(media_class, "Audio/Source"))
+    if (!node_data_flow(spa_dict_lookup(props, PW_KEY_MEDIA_CLASS), &flow))
         return;
     if (watch_node_count < WATCH_MAX_NODES)
         watch_node_ids[watch_node_count++] = id;
@@ -1692,13 +1704,7 @@ static void on_probe_registry_global(void *data, uint32_t id, uint32_t permissio
 
         /* An empty node.name would alias the synthetic default endpoint.
          * winepulse rejects it too. */
-        if (!media_class || !node_name || !node_name[0])
-            return;
-        if (!strcmp(media_class, "Audio/Sink"))
-            flow = eRender;
-        else if (!strcmp(media_class, "Audio/Source"))
-            flow = eCapture;
-        else
+        if (!node_data_flow(media_class, &flow) || !node_name || !node_name[0])
             return;
 
         /* Per direction: find_device searches the matching list first, so a
