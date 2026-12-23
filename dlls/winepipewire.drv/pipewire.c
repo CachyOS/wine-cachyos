@@ -235,6 +235,7 @@ typedef struct _ACPacket
 {
     struct list entry;
     UINT64 qpcpos;
+    UINT64 devpos; /* bytes */
     BYTE *data;
     UINT32 discont;
 } ACPacket;
@@ -4022,6 +4023,11 @@ static void pipewire_read(struct pipewire_stream *stream)
          * slot->disc covers losses that remove no sequence.  cap_next_seq
          * starts at zero so slots evicted before the first claim count too. */
         p->discont = slot->disc || seq != stream->cap_next_seq;
+        /* For capture clock_written counts everything captured, evicted periods included. */
+        stream->clock_written += (UINT64)((seq - stream->cap_next_seq) & CAP_SEQ_MAX) *
+                                 stream->period_bytes;
+        p->devpos = stream->clock_written;
+        stream->clock_written += stream->period_bytes;
         stream->cap_next_seq = (seq + 1) & CAP_SEQ_MAX;
         list_remove(&p->entry);
         list_add_tail(&stream->packet_filled_head, &p->entry);
@@ -4436,7 +4442,7 @@ static NTSTATUS pipewire_reset(void *args)
     else
     {
         ACPacket *p;
-        stream->clock_written += stream->held_bytes;
+        stream->clock_lastpos = stream->clock_written = 0;
         stream->held_bytes = 0;
         /* Stop's set_active(false) barrier drained the callback, so the slots
          * are quiescent here and can be reset without an exchange. */
@@ -4695,13 +4701,7 @@ static NTSTATUS pipewire_get_capture_buffer(void *args)
         if (packet->discont)
             *params->flags |= AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;
         if (params->devpos)
-        {
-            if (packet->discont)
-                *params->devpos = (stream->clock_written + stream->period_bytes) /
-                                  stream->frame_size;
-            else
-                *params->devpos = stream->clock_written / stream->frame_size;
-        }
+            *params->devpos = packet->devpos / stream->frame_size;
         if (params->qpcpos)
             *params->qpcpos = packet->qpcpos;
         *params->data = packet->data;
@@ -4744,10 +4744,6 @@ static NTSTATUS pipewire_release_capture_buffer(void *args)
         ACPacket *packet = stream->locked_ptr;
         stream->locked_ptr = NULL;
         stream->held_bytes -= stream->period_bytes;
-        if (packet->discont)
-            stream->clock_written += 2 * stream->period_bytes;
-        else
-            stream->clock_written += stream->period_bytes;
         list_add_tail(&stream->packet_free_head, &packet->entry);
     }
     stream->locked = 0;
@@ -4871,7 +4867,9 @@ static NTSTATUS pipewire_get_position(void *args)
         return STATUS_SUCCESS;
     }
 
-    *params->pos = stream->clock_written - stream->held_bytes;
+    *params->pos = stream->clock_written;
+    if (stream->dataflow == eRender)
+        *params->pos -= stream->held_bytes;
 
     if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE || params->device)
         *params->pos /= stream->frame_size;
