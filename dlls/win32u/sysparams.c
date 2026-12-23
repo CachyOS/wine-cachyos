@@ -2331,6 +2331,18 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
     ctx->monitor_count++;
 }
 
+BOOL enable_fullscreen_hack(void)
+{
+    static int disable_fshack = -1;
+
+    if (disable_fshack == -1)
+    {
+        const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
+        disable_fshack = env && atoi( env );
+    }
+    return !disable_fshack;
+}
+
 static struct fs_hack_upscaler_options upscaler_options =
 {
     .initialized = FALSE,
@@ -2393,9 +2405,7 @@ static void init_upscaler_options(void)
 
     if (options->initialized) return;
 
-    e = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
-    fshack_enabled = !e || !atoi( e );
-    if ( !fshack_enabled ) goto upscaler_options_exit;
+    if ( !enable_fullscreen_hack() ) goto upscaler_options_exit;
 
     if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
     {

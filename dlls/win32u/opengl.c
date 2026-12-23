@@ -57,6 +57,7 @@ static const struct opengl_driver_funcs nulldrv_funcs, *driver_funcs = &nulldrv_
 static struct list devices_egl = LIST_INIT( devices_egl );
 static struct egl_platform display_egl;
 static struct opengl_funcs display_funcs;
+static int fshack_enabled = -1;
 
 static struct wgl_pixel_format *pixel_formats;
 static UINT formats_count, onscreen_count;
@@ -3439,8 +3440,7 @@ static void display_funcs_init(void)
     struct egl_platform *egl, *next;
     UINT status;
 
-    const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
-    fshack_enabled = !env || !atoi( env );
+    fshack_enabled = enable_fullscreen_hack();
 
     if (egl_init( &driver_funcs )) TRACE( "Initialized EGL library\n" );
 
