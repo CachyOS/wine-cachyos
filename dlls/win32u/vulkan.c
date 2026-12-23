@@ -50,6 +50,7 @@ static struct vulkan_funcs vulkan_funcs;
 WINE_DECLARE_DEBUG_CHANNEL(fps);
 
 static const struct vulkan_driver_funcs *driver_funcs;
+static int fshack_enabled = -1;
 
 static const UINT EXTERNAL_MEMORY_WIN32_BITS = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT |
                                                VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_KMT_BIT |
@@ -5530,8 +5531,7 @@ static void vulkan_init_once(void)
     uint32_t count = 0;
     VkResult res;
 
-    const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
-    fshack_enabled = !env || !atoi( env );
+    fshack_enabled = enable_fullscreen_hack();
 
 #ifdef SONAME_LIBVULKAN
     vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );

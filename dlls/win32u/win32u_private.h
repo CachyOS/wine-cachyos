@@ -205,7 +205,7 @@ extern BOOL get_float_gamma_ramp( float *ramp, LONG *serial );
 extern BOOL get_global_gamma_ramp( void *data );
 extern BOOL set_global_gamma_ramp( void *data );
 
-static int fshack_enabled = -1;
+extern BOOL enable_fullscreen_hack(void);
 
 /* fullscreen hack upscaler, selected with WINE_FULLSCREEN_UPSCALER */
 enum fs_hack_upscaler_type
@@ -221,6 +221,7 @@ struct fs_hack_upscaler_options
     enum fs_hack_upscaler_type type;
     int sharpness;      /* 0 to 20, 0 is the sharpest */
     BOOL fp16;          /* use the half precision shaders when the device supports them */
+    BOOL forced;        /* start the displays at the upscaler size */
     int mode;           /* index of the mode size to report, -1 for none */
     BOOL custom;        /* report custom_size as a mode */
     SIZE custom_size;
