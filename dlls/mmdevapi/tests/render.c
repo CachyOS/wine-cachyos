@@ -1375,9 +1375,9 @@ static void test_clock(int share)
     ok(pad ? pos > last : pos >= last, "Position %u vs. last %u\n", (UINT)pos,(UINT)last);
     if (share && pad > 0 && winetest_debug>1)
         ok(pos*1000/freq <= slept*1.1, "Position %u too far after playing %ums\n", (UINT)pos, slept);
-    /* in exclusive mode, testbot's w7 machines yield pos > sum-pad */
-    if(/*share &&*/ winetest_debug>1)
-        ok(pos * pwfx->nSamplesPerSec == (sum-pad) * freq,
+    if (!share || winetest_debug>1)
+        ok(pos * pwfx->nSamplesPerSec == (sum-pad) * freq ||
+           broken(!share && pos * pwfx->nSamplesPerSec > (sum-pad) * freq) /* w7 */,
            "Position %u after stop vs. %u padding\n", (UINT)pos, pad);
     last = pos;
 
@@ -1862,6 +1862,18 @@ static void test_exclusive_event(void)
         r = WaitForSingleObject(event, 1000);
         ok(r == WAIT_OBJECT_0, "No event %d: %lx\n", i, r);
     }
+
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+    ok(hr == S_OK, "GetBuffer failed: %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == S_OK, "ReleaseBuffer failed: %08lx\n", hr);
+    written += bufsize;
+    hr = IAudioClock_GetPosition(acl, &last, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    Sleep(4);
+    hr = IAudioClock_GetPosition(acl, &pos, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(pos > last, "Position still %u\n", (UINT)pos);
 
     hr = IAudioClient_Reset(ac);
     ok(hr == AUDCLNT_E_NOT_STOPPED, "Reset while running returns %08lx\n", hr);
