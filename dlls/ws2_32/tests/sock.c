@@ -15218,6 +15218,317 @@ static void test_afunix_path( const char *path )
     winetest_pop_context();
 }
 
+static void test_afunix_client( const char *path, const char *pipe_name )
+{
+    SOCKADDR_UN addr;
+    SOCKET client;
+    HANDLE pipe;
+    DWORD peer_pid, bytes;
+
+    client = socket( AF_UNIX, SOCK_STREAM, 0 );
+    ok( client != INVALID_SOCKET, "socket failed: %u\n", WSAGetLastError() );
+
+    memset( &addr, 0, sizeof(addr) );
+    addr.sun_family = AF_UNIX;
+    strcpy( addr.sun_path, path );
+
+    if (connect(client, (SOCKADDR *)&addr, sizeof(addr)))
+    {
+        /* https://bugs.winehq.org/show_bug.cgi?id=60887 */
+        todo_wine_if(!strncmp(path, "\\\\?\\Volume{", 11))
+        ok(0, "connect failed: %u\n", WSAGetLastError());
+        closesocket(client);
+        return;
+    }
+
+    peer_pid = 0;
+    bytes = 0;
+    ok( !WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, NULL, 0,
+                  &peer_pid, sizeof(peer_pid), &bytes, NULL, NULL),
+        "WSAIoctl failed: %u\n", WSAGetLastError() );
+    ok( bytes == sizeof(peer_pid), "unexpected result size %lu\n", bytes );
+
+    pipe = CreateFileA(pipe_name, GENERIC_WRITE, 0, NULL,
+                       OPEN_EXISTING, 0, NULL);
+    ok(pipe != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (pipe != INVALID_HANDLE_VALUE)
+    {
+        ok(WriteFile(pipe, &peer_pid, sizeof(peer_pid), &bytes, NULL),
+           "WriteFile failed: %lu\n", GetLastError());
+        CloseHandle(pipe);
+    }
+    closesocket( client );
+}
+
+static SOCKET accept_with_timeout(SOCKET listener, int timeout_ms)
+{
+    fd_set readfds;
+    struct timeval timeout;
+    int ret;
+
+    FD_ZERO(&readfds);
+    FD_SET(listener, &readfds);
+
+    timeout.tv_sec = timeout_ms / 1000;
+    timeout.tv_usec = (timeout_ms % 1000) * 1000;
+
+    ret = select(0, &readfds, NULL, NULL, &timeout);
+
+    if (ret == SOCKET_ERROR)
+    {
+        printf("select() failed: %d\n", WSAGetLastError());
+        return INVALID_SOCKET;
+    }
+
+    if (ret == 0)
+    {
+        printf("Timed out waiting for client connection\n");
+        return INVALID_SOCKET;
+    }
+
+    return accept(listener, NULL, NULL);
+}
+
+static void test_afunix_peerpid( const char *path, const char* client_path )
+{
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    SOCKADDR_UN addr;
+    SOCKET listener = INVALID_SOCKET, accepted = INVALID_SOCKET;
+    HANDLE pipe_read = NULL;
+    DWORD server_pid, client_pid = 0, reported_server_pid = 0;
+    DWORD bytes;
+    char pipe_name[128];
+    char **argv, command[MAX_PATH * 2];
+
+    server_pid = GetCurrentProcessId();
+
+    /* Create listening socket. */
+    listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok(listener != INVALID_SOCKET, "socket failed: %u\n", WSAGetLastError());
+    if (listener == INVALID_SOCKET) goto done;
+
+    /* TODO: initialize path using the existing AF_UNIX test infrastructure. */
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, path);
+
+    ok(!bind(listener, (SOCKADDR *)&addr, sizeof(addr)),
+       "bind failed: %u\n", WSAGetLastError());
+    if (listen(listener, 1))
+    {
+        ok(0, "listen failed: %u\n", WSAGetLastError());
+        goto done;
+    }
+
+    sprintf(pipe_name, "\\\\.\\pipe\\winetest-afunix-%lu", GetCurrentProcessId());
+
+    pipe_read = CreateNamedPipeA(pipe_name,
+        PIPE_ACCESS_INBOUND,
+        PIPE_TYPE_BYTE | PIPE_WAIT,
+        1, sizeof(DWORD), sizeof(DWORD), 5000, NULL);
+
+    ok(pipe_read != INVALID_HANDLE_VALUE,
+   "CreateNamedPipe failed: %lu\n", GetLastError());
+
+    if (pipe_read == INVALID_HANDLE_VALUE) goto done;
+
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    winetest_get_mainargs(&argv);
+    sprintf(command, "\"%s\" sock afunix client \"%s\" \"%s\"", argv[0], client_path, pipe_name);
+    trace("Calling '%s' as sub process\n", command);
+     if (!CreateProcessA(argv[0], command, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
+    {
+        ok(FALSE, "CreateProcess failed: %lu\n", GetLastError());
+        goto done;
+    }
+
+    if (!pi.hProcess) goto done;
+
+    switch (WaitForSingleObject(pi.hProcess, 5000))
+    {
+    case WAIT_OBJECT_0:
+        {
+            DWORD exit_code;
+            BOOL is_volume_guid = !strncmp(client_path, "\\\\?\\Volume{", 11);
+
+            ok(GetExitCodeProcess(pi.hProcess, &exit_code),
+               "GetExitCodeProcess failed: %lu\n", GetLastError());
+            todo_wine_if(is_volume_guid);
+            ok(!exit_code, "client process failed: %lu\n", exit_code);
+            if (exit_code)
+                goto wait_child;
+        }
+        break;
+
+    case WAIT_TIMEOUT:
+        ok(0, "client process timed out\n");
+        TerminateProcess(pi.hProcess, 1);
+        goto wait_child;
+
+    default:
+        ok(0, "WaitForSingleObject failed: %lu\n", GetLastError());
+        goto wait_child;
+    }
+
+    /* Accept client connection. */
+    accepted = accept_with_timeout(listener, 5000);
+    ok(accepted != INVALID_SOCKET, "accept failed: %u\n", WSAGetLastError());
+    if (accepted == INVALID_SOCKET) goto wait_child;
+
+    if (!ConnectNamedPipe(pipe_read, NULL))
+    {
+        DWORD error = GetLastError();
+        ok(error == ERROR_PIPE_CONNECTED || error == ERROR_NO_DATA,
+           "ConnectNamedPipe failed: %lu\n", error);
+        if (error != ERROR_PIPE_CONNECTED && error != ERROR_NO_DATA)
+            goto wait_child;
+    }
+
+    /* Check PID of the client process. */
+    bytes = 0;
+    ok(!WSAIoctl(accepted, SIO_AF_UNIX_GETPEERPID, NULL, 0,
+                 &client_pid, sizeof(client_pid), &bytes, NULL, NULL),
+       "WSAIoctl failed: %u\n", WSAGetLastError());
+
+    ok(bytes == sizeof(client_pid), "unexpected result size %lu\n", bytes);
+    ok(client_pid == pi.dwProcessId,
+       "server returned peer PID %lu, expected client PID %lu\n",
+       client_pid, pi.dwProcessId);
+
+    /* Check PID reported by the client process. */
+    bytes = 0;
+    ok(ReadFile(pipe_read, &reported_server_pid,
+                sizeof(reported_server_pid), &bytes, NULL),
+       "ReadFile failed: %lu\n", GetLastError());
+
+    ok(bytes == sizeof(reported_server_pid),
+       "unexpected pipe result size %lu\n", bytes);
+
+    ok(reported_server_pid == server_pid,
+       "client returned peer PID %lu, expected server PID %lu\n",
+       reported_server_pid, server_pid);
+
+wait_child:
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+done:
+    if (pipe_read) CloseHandle(pipe_read);
+    if (accepted != INVALID_SOCKET) closesocket(accepted);
+    if (listener != INVALID_SOCKET) closesocket(listener);
+
+    DeleteFileA(path);
+}
+
+static BOOL ConvertToVolumeGuidPathW(const wchar_t *inputPath, wchar_t *outBuffer, size_t outBufferChars)
+{
+    wchar_t fullPath[MAX_PATH];
+    wchar_t volumeMountPoint[MAX_PATH];
+    wchar_t volumeGuidPath[MAX_PATH];
+    DWORD fullLen;
+    size_t mountLen;
+    const wchar_t *relativeRemainder;
+    int written;
+
+    if (!inputPath || !outBuffer || outBufferChars == 0)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Normalizes forward slashes ('/') to backslashes ('\') and resolves '.' / '..' */
+    fullLen = GetFullPathNameW(inputPath, MAX_PATH, fullPath, NULL);
+    if (fullLen == 0 || fullLen >= MAX_PATH)
+    {
+        if (fullLen >= MAX_PATH)
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return FALSE;
+    }
+
+    if (!GetVolumePathNameW(fullPath, volumeMountPoint, MAX_PATH))
+    {
+        return FALSE;
+    }
+
+    if (!GetVolumeNameForVolumeMountPointW(volumeMountPoint, volumeGuidPath, ARRAYSIZE(volumeGuidPath)))
+    {
+        return FALSE;
+    }
+
+    mountLen = wcslen(volumeMountPoint);
+    relativeRemainder = fullPath + mountLen;
+
+    written = _snwprintf(outBuffer, outBufferChars, L"%s%s", volumeGuidPath, relativeRemainder);
+    if (written < 0 || (size_t)written >= outBufferChars)
+    {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+/*
+ * Maps an unused drive letter (from 'Z' down to 'D') to targetDirW,
+ * and writes "<Drive>:\<fileNameW>" into outPathW.
+ * Returns the assigned drive letter (e.g., L'Y') on success, or 0 on failure.
+ */
+static WCHAR CreateDosDeviceAliasW(const WCHAR *targetDirW, const WCHAR *fileNameW, WCHAR *outPathW, size_t outChars)
+{
+    DWORD drives = GetLogicalDrives();
+    WCHAR driveName[3] = { L'Z', L':', 0 };
+
+    for (; driveName[0] >= L'D'; driveName[0]--)
+    {
+        if (!(drives & (1 << (driveName[0] - L'A'))))
+        {
+            if (DefineDosDeviceW(0, driveName, targetDirW))
+            {
+                _snwprintf(outPathW, outChars, L"%s\\%s", driveName, fileNameW);
+                return driveName[0];
+            }
+        }
+    }
+    return 0;
+}
+
+static void RemoveDosDeviceAliasW(WCHAR driveLetter)
+{
+    WCHAR driveName[3] = { driveLetter, L':', 0 };
+    if (driveLetter)
+        DefineDosDeviceW(DDD_REMOVE_DEFINITION, driveName, NULL);
+}
+
+/*
+ * Converts "C:\users\ralf\AppData\Local\Temp\tmp.sock"
+ * into     "c:/users/ralf/aPPdATA/lOCAL/tEMP/TMP.SOCK"
+ * (swaps ASCII case and replaces '\' with '/').
+ */
+static void MakeAlternateWin32PathA(const char *src, char *dst, size_t dstSize)
+{
+    size_t i;
+    for (i = 0; i + 1 < dstSize && src[i]; i++)
+    {
+        char c = src[i];
+        if (c == '\\')
+            dst[i] = '/';
+        else if (c >= 'a' && c <= 'z')
+            dst[i] = c - ('a' - 'A');
+        else if (c >= 'A' && c <= 'Z')
+            dst[i] = c + ('a' - 'A');
+        else
+            dst[i] = c;
+    }
+    dst[i] = '\0';
+}
+
 static void test_afunix(void)
 {
     SOCKET listener, client, server = 0;
@@ -15225,6 +15536,7 @@ static void test_afunix(void)
     char serverBuf[] = "ws2_32/AF_UNIX socket test";
     char clientBuf[sizeof(serverBuf)] = { 0 };
     char path[MAX_PATH];
+    char long_path[MAX_PATH];
     WCHAR pathW[MAX_PATH];
     UNICODE_STRING ntPath;
     SOCKADDR_UN outAddr = { 0 };
@@ -15233,6 +15545,9 @@ static void test_afunix(void)
     ULONG zero = 0;
     ULONG one = 1;
     int ret;
+    DWORD pid;
+    DWORD bytesReturned;
+    BOOL enableGetPeerPidTests = TRUE;
 
     /* Test connection and send/recv */
     listener = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -15326,6 +15641,27 @@ static void test_afunix(void)
     ok(ret == sizeof(serverBuf), "Incorrect return value from recvfrom: %d\n", ret);
     ok(!memcmp(serverBuf, clientBuf, sizeof(clientBuf)), "Data mismatch over Unix socket\n");
 
+    /* test WSAIoctl(SIO_AF_UNIX_GETPEERPID) with peer in same process */
+    ret = WSAIoctl(listener, SIO_AF_UNIX_GETPEERPID, NULL, 0, &pid, sizeof(pid), &bytesReturned, NULL, NULL);
+    ok (ret == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP, "Unexpected error returned %d\n", WSAGetLastError());
+
+    ret = WSAIoctl(server, SIO_AF_UNIX_GETPEERPID, NULL, 0, &pid, sizeof(pid), &bytesReturned, NULL, NULL);
+    if (ret == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP)
+    {
+        win_skip("WSAIoctl(SIO_AF_UNIX_GETPEERPID) not supported on this platform\n");
+        enableGetPeerPidTests = FALSE;
+    }
+    ok(!ret, "failed to get WSAioctl, error %u\n", WSAGetLastError());
+    ok(pid == GetCurrentProcessId(), "server returned peer PID %ld, expected client PID %ld\n", pid, GetCurrentProcessId());
+    ret = WSAIoctl(client, SIO_AF_UNIX_GETPEERPID, NULL, 0, &pid, sizeof(pid), &bytesReturned, NULL, NULL);
+    if (ret == SOCKET_ERROR && WSAGetLastError() == WSAEOPNOTSUPP)
+    {
+        win_skip("WSAIoctl(SIO_AF_UNIX_GETPEERPID) not supported on this platform\n");
+        enableGetPeerPidTests = FALSE;
+    }
+    ok(!ret, "failed to get WSAioctl, error %u\n", WSAGetLastError());
+    ok(pid == GetCurrentProcessId(), "client returned peer PID %ld, expected server PID %ld\n", pid, GetCurrentProcessId());
+
     closesocket(listener);
     closesocket(client);
     closesocket(server);
@@ -15364,13 +15700,65 @@ static void test_afunix(void)
     GetTempPathW(MAX_PATH, pathW);
     wcscat(pathW, L"tmp.sock");
     RtlDosPathNameToNtPathName_U(pathW, &ntPath, NULL, NULL);
-    RtlUnicodeToMultiByteN(path, sizeof(addr.sun_path), NULL, ntPath.Buffer, ntPath.Length + sizeof(WCHAR));
-    test_afunix_path( path );
+    RtlUnicodeToMultiByteN(long_path, sizeof(addr.sun_path), NULL, ntPath.Buffer, ntPath.Length + sizeof(WCHAR));
+    test_afunix_path( long_path );
+
+    if (enableGetPeerPidTests)
+    {
+        test_afunix_peerpid( path, path );
+    }
+
+    /* blocked by https://bugs.winehq.org/show_bug.cgi?id=60887 */
+    if (enableGetPeerPidTests)
+    {
+        WCHAR volumePathW[MAX_PATH];
+        char client_path[sizeof(addr.sun_path)];
+
+        trace( "check guid path\n");
+        ConvertToVolumeGuidPathW(pathW, volumePathW, ARRAYSIZE(volumePathW));
+        WideCharToMultiByte(CP_UTF8, 0, volumePathW, -1, client_path, sizeof(addr.sun_path), NULL, NULL);
+        test_afunix_peerpid(path, client_path);
+    }
+
+    /* blocked by https://bugs.winehq.org/show_bug.cgi?id=60888 */
+    if (enableGetPeerPidTests)
+    {
+        WCHAR tempDirW[MAX_PATH], altPathW[MAX_PATH];
+        char client_path[sizeof(addr.sun_path)];
+        WCHAR aliasDrive;
+        size_t len;
+
+        trace( "check dos device path\n");
+        GetTempPathW(MAX_PATH, tempDirW);
+        /* Strip trailing backslash if present, as DefineDosDeviceW expects "C:\...\Temp" */
+        len = wcslen(tempDirW);
+        if (len > 3 && tempDirW[len - 1] == L'\\')
+            tempDirW[len - 1] = 0;
+
+        aliasDrive = CreateDosDeviceAliasW(tempDirW, L"tmp.sock", altPathW, ARRAYSIZE(altPathW));
+        if (aliasDrive)
+        {
+            WideCharToMultiByte(CP_UTF8, 0, altPathW, -1, client_path, sizeof(client_path), NULL, NULL);
+            test_afunix_peerpid(path, client_path);
+            RemoveDosDeviceAliasW(aliasDrive);
+        }
+    }
+
+    /* blocked by ... */
+    if(enableGetPeerPidTests)
+    {
+        char client_path[sizeof(addr.sun_path)];
+        trace( "check alternative path\n");
+        MakeAlternateWin32PathA(path, client_path, sizeof(client_path));
+        test_afunix_peerpid(path, client_path);
+    }
 }
 
 START_TEST( sock )
 {
     int i;
+    char **argv;
+    int argc;
 
 /* Leave these tests at the beginning. They depend on WSAStartup not having been
  * called, which is done by Init() below. */
@@ -15378,6 +15766,22 @@ START_TEST( sock )
     test_WithWSAStartup();
 
     Init();
+
+    argc = winetest_get_mainargs( &argv );
+    if (argc >= 3 && !strcmp( argv[2], "afunix" ))
+    {
+        if (argc >= 6 && !strcmp( argv[3], "client" ))
+        {
+            trace("before test_afunix_client\n");
+            test_afunix_client( argv[4], argv[5] );
+            trace("after test_afunix_client\n");
+        }
+        else
+            test_afunix();
+
+        Exit();
+        return;
+    }
 
     test_set_getsockopt();
     test_reuseaddr();
