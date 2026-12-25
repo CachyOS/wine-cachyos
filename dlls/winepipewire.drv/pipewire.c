@@ -188,7 +188,11 @@ struct pipewire_stream
     SIZE_T tmp_buffer_bytes, held_bytes, pa_held_bytes;
     BYTE *local_buffer, *tmp_buffer;
     void *locked_ptr;
-    UINT64 mmdev_period_usec;
+    UINT64 period_num; /* the period is period_num / period_denom seconds */
+    UINT32 period_denom;
+    UINT64 stalled_usec; /* timer thread */
+    UINT32 stalled_mark; /* timer thread */
+    SIZE_T cycle_bytes;  /* atomic: 0 before the first graph cycle */
 
     /* Capture staging ring: the process callback appends raw bytes and the
      * timer thread slices period-sized packets out of it.  A slot's bytes
@@ -213,7 +217,7 @@ struct pipewire_stream
     UINT32 underrun_count, overrun_count, bad_buffer_count;
     UINT32 ring_warned;   /* RING_OP_* bits already reported for this stream */
     UINT32 cb_seq;        /* callback-private: callbacks entered */
-    UINT32 cb_mark;       /* diagnostic breadcrumb, never read by the driver */
+    UINT32 cb_mark;       /* atomic, see CB_MARK */
     BOOL underrun_logged, overrun_logged, bad_buffer_logged;
 
     /* journal_w: producer counter, atomic, bumped from the PW callback.
@@ -292,12 +296,14 @@ struct pipewire_period
 {
     struct list entry;
     char *device;
-    UINT64 period_usec;
+    UINT64 num;
+    UINT32 denom;
     struct list streams;
     HANDLE timer_thread;
     LONG please_quit; /* atomic: release_stream store-release, timer load-acquire */
     struct pipewire_stream *timer_stream;
     UINT64 last_time;
+    UINT32 last_time_rem; /* the part of last_time below 1 us, in 1/denom us */
     BOOL grid_valid;
 };
 
@@ -477,9 +483,9 @@ static WCHAR *monitor_name_from(const WCHAR *sink_display)
     return out;
 }
 
-/* Breadcrumb for core dumps, never read by the driver: zero if the callback
- * never ran, else (callback count << 2) | phase.  Stores are relaxed, so it
- * is approximate. */
+/* Breadcrumb for core dumps and the timer: zero if the callback never ran, else
+ * (callback count << 2) | phase, the count moving once per callback.  Stores are
+ * relaxed, so it is approximate. */
 #define CB_ENTER 1  /* in the callback, buffer not yet validated */
 #define CB_BODY  2  /* buffer validated, moving audio */
 #define CB_DONE  3  /* buffer queued back, callback returning */
@@ -3048,6 +3054,54 @@ static HRESULT pipewire_info_from_waveformat(struct spa_audio_info_raw *info,
     return S_OK;
 }
 
+/* Apps rely on Windows refusing what the device does not take itself. */
+static HRESULT check_exclusive_format(EDataFlow flow, const char *device, const WAVEFORMATEX *fmt)
+{
+    const WAVEFORMATEXTENSIBLE *fmtex = (const WAVEFORMATEXTENSIBLE *)fmt;
+    const struct node_formats *formats;
+    UINT bits = fmt->wBitsPerSample, mask = 0;
+    struct spa_audio_info_raw info;
+    struct pw_phys_device *dev;
+    BOOL supported;
+    HRESULT hr;
+    UINT32 i;
+
+    if (FAILED(hr = pipewire_info_from_waveformat(&info, fmt)))
+        return hr;
+    if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+    {
+        mask = fmtex->dwChannelMask;
+        if (fmtex->Samples.wValidBitsPerSample)
+            bits = fmtex->Samples.wValidBitsPerSample;
+    }
+
+    pthread_mutex_lock(&device_lists_mutex);
+    if (!(dev = find_device(flow, device)))
+    {
+        pthread_mutex_unlock(&device_lists_mutex);
+        return AUDCLNT_E_DEVICE_INVALIDATED;
+    }
+    formats = &dev->formats;
+    if (info.format == SPA_AUDIO_FORMAT_F32_LE)
+        supported = formats->ieee_float;
+    else
+        supported = info.format != SPA_AUDIO_FORMAT_ALAW && info.format != SPA_AUDIO_FORMAT_ULAW &&
+                    bits <= formats->pcm_bits;
+    if (info.channels != formats->channels || (mask && formats->mask && mask != formats->mask))
+        supported = FALSE;
+    /* A range hides which rates the device really has, so take the usual ones only. */
+    if (info.rate % 8000 && info.rate % 11025)
+        supported = FALSE;
+    for (i = 0; i < formats->n_rates; i++)
+        if (formats->rates[i] == info.rate) break;
+    if (formats->n_rates ? i == formats->n_rates
+                         : info.rate < formats->min_rate || info.rate > formats->max_rate)
+        supported = FALSE;
+    pthread_mutex_unlock(&device_lists_mutex);
+
+    return supported ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
+}
+
 static NTSTATUS pipewire_is_format_supported(void *args)
 {
     struct is_format_supported_params *params = args;
@@ -3055,9 +3109,9 @@ static NTSTATUS pipewire_is_format_supported(void *args)
 
     /* Conversion and resampling are the adapter's job, so refuse only formats
      * SPA cannot describe.  Sharing create_stream's check keeps a probed S_OK
-     * from failing at Initialize.  Exclusive mode is not supported. */
+     * from failing at Initialize. */
     if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
-        params->result = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
+        params->result = check_exclusive_format(params->flow, params->device, params->fmt_in);
     else if (FAILED(pipewire_info_from_waveformat(&info, params->fmt_in)))
         params->result = S_FALSE;
     else
@@ -3294,6 +3348,8 @@ static void on_stream_process(void *data)
 
         if (__atomic_load_n(&stream->started, __ATOMIC_ACQUIRE))
         {
+            __atomic_store_n(&stream->cycle_bytes, need_bytes, __ATOMIC_RELAXED);
+
             /* copy_from_ring wraps once, so a count above the ring size
              * would read past the allocation. */
             n = min(need_bytes, __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE));
@@ -3570,6 +3626,9 @@ static HRESULT pipewire_stream_connect(struct pipewire_stream *stream, const cha
     }
     pw_properties_setf(props, PW_KEY_NODE_LATENCY, "%u/%u",
                        (UINT32)period_frames, stream->info.rate);
+    /* Only an idle graph follows, and only to a rate the user allows. */
+    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+        pw_properties_setf(props, PW_KEY_NODE_RATE, "1/%u", stream->info.rate);
     /* The synthetic default endpoint has an empty name.  Leaving target.object
      * unset there lets PIPEWIRE_NODE route it, as libpipewire does itself.
      * A named endpoint's stream must fail when that node is missing, as it does
@@ -3749,6 +3808,7 @@ static NTSTATUS pipewire_create_stream(void *args)
     struct create_stream_params *params = args;
     struct pipewire_stream *stream;
     SIZE_T bufsize_bytes, size;
+    UINT32 ring_buffers = 2;
     BOOL capture_sink;
     UINT32 i;
     HRESULT hr;
@@ -3764,14 +3824,10 @@ static NTSTATUS pipewire_create_stream(void *args)
         return STATUS_SUCCESS;
     }
 
-    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
-    {
-        TRACE("Exclusive mode not supported.\n");
-        params->result = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
-        return STATUS_SUCCESS;
-    }
-
     /* Outside the loop lock, so the two locks never nest. */
+    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+        FAILED(params->result = check_exclusive_format(params->flow, params->device, params->fmt)))
+        return STATUS_SUCCESS;
     pthread_mutex_lock(&device_lists_mutex);
     capture_sink = params->flow == eCapture && params->device && params->device[0] &&
                    device_is_sink(params->device);
@@ -3814,7 +3870,6 @@ static NTSTATUS pipewire_create_stream(void *args)
     stream->flags = params->flags;
     stream->category = params->category;
     stream->share = params->share;
-    stream->mmdev_period_usec = params->period / 10;
 
     if (!(stream->device = strdup(params->device ? params->device : "")))
     {
@@ -3830,6 +3885,17 @@ static NTSTATUS pipewire_create_stream(void *args)
         hr = E_INVALIDARG;
         goto exit;
     }
+    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+    {
+        /* A timer that is not exact to the frame drifts against the graph. */
+        stream->period_num = stream->period_bytes / stream->frame_size;
+        stream->period_denom = stream->info.rate;
+    }
+    else
+    {
+        stream->period_num = params->period / 10;
+        stream->period_denom = 1000000;
+    }
 
     {
         UINT64 frames;
@@ -3840,6 +3906,11 @@ static NTSTATUS pipewire_create_stream(void *args)
         if (ok)
         {
             frames = ((UINT64)params->duration * stream->info.rate + 9999999) / 10000000;
+            if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+            {
+                UINT64 period_frames = stream->period_bytes / stream->frame_size;
+                frames = (frames + period_frames / 2) / period_frames * period_frames;
+            }
             /* Frame counts are UINT32 in get_buffer_size and the ring
              * cursors, and zero frames would make real_bufsize_bytes a zero
              * divisor. */
@@ -3867,7 +3938,11 @@ static NTSTATUS pipewire_create_stream(void *args)
     list_init(&stream->packet_filled_head);
     if (stream->dataflow == eRender)
     {
-        if (!size_mul(bufsize_bytes, 2, &stream->real_bufsize_bytes) ||
+        /* The app queues two buffers at most.  One more covers the phase between timer and
+         * graph, 200 ms a long graph cycle. */
+        if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+            ring_buffers = 3 + stream->info.rate / 5 / stream->bufsize_frames;
+        if (!size_mul(bufsize_bytes, ring_buffers, &stream->real_bufsize_bytes) ||
             stream->real_bufsize_bytes > UINT32_MAX)
         {
             WARN("Render buffer size too large (%lu frames).\n",
@@ -4150,22 +4225,45 @@ static void pipewire_read(struct pipewire_stream *stream)
     }
 }
 
+/* Timer thread, loop lock held.  Without the wait, a late graph would add delay that never goes
+ * away.  A graph that stopped for a second must not block the app. */
+static BOOL graph_is_behind(struct pipewire_stream *stream, UINT64 period_usec)
+{
+    SIZE_T cycle = __atomic_load_n(&stream->cycle_bytes, __ATOMIC_RELAXED);
+    UINT32 mark = __atomic_load_n(&stream->cb_mark, __ATOMIC_RELAXED);
+
+    if (stream->share != AUDCLNT_SHAREMODE_EXCLUSIVE || !cycle)
+        return FALSE;
+    stream->stalled_usec = mark == stream->stalled_mark ? stream->stalled_usec + period_usec : 0;
+    stream->stalled_mark = mark;
+    return stream->stalled_usec < 1000000 &&
+           __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE) >
+           stream->held_bytes + cycle + stream->period_bytes;
+}
+
 static void pipewire_period_timer_loop(void *args)
 {
     struct pipewire_period *period = args;
+    const UINT64 period_usec = period->num * 1000000 / period->denom;
     struct pipewire_stream *stream;
-    LARGE_INTEGER delay;
+    LARGE_INTEGER delay, slice;
     struct pw_time pwt;
-    UINT64 now = 0;
+    UINT64 now = 0, step;
 
-    delay.QuadPart = -(INT64)period->period_usec * 10;
+    delay.QuadPart = -(INT64)period_usec * 10;
 
     while (!__atomic_load_n(&period->please_quit, __ATOMIC_ACQUIRE))
     {
         INT64 adjust = 0;
         int have_now = 0;
 
-        NtDelayExecution(FALSE, &delay);
+        /* release_stream waits for this thread, so a long period must not be one sleep. */
+        do
+        {
+            slice.QuadPart = max(delay.QuadPart, -2000000);
+            NtDelayExecution(FALSE, &slice);
+            delay.QuadPart -= slice.QuadPart;
+        } while (delay.QuadPart < 0 && !__atomic_load_n(&period->please_quit, __ATOMIC_ACQUIRE));
 
         pw_thread_loop_lock(pw_loop_global);
 
@@ -4211,9 +4309,8 @@ static void pipewire_period_timer_loop(void *args)
             }
         }
 
-        /* The clock only steers the wakeup.  Audio advances every tick
-         * regardless, like winepulse, so a stalled graph cannot pin
-         * held_bytes and leave the buffer reporting full. */
+        /* The clock only steers the wakeup.  Shared audio advances every tick regardless,
+         * like winepulse, so a stalled graph cannot leave the buffer reporting full. */
         if (!have_now)
             period->grid_valid = FALSE;
         else if (!period->grid_valid)
@@ -4223,7 +4320,7 @@ static void pipewire_period_timer_loop(void *args)
         }
         else
         {
-            adjust = (INT64)(period->last_time + period->period_usec) - (INT64)now;
+            adjust = (INT64)(period->last_time + period_usec) - (INT64)now;
 
             if (adjust > 1000000 || adjust < -1000000)
             {
@@ -4233,15 +4330,17 @@ static void pipewire_period_timer_loop(void *args)
             }
             else
             {
-                if (adjust > (INT64)(period->period_usec / 2))
-                    adjust = period->period_usec / 2;
-                else if (adjust < -(INT64)(period->period_usec / 2))
-                    adjust = -(INT64)(period->period_usec / 2);
+                if (adjust > (INT64)(period_usec / 2))
+                    adjust = period_usec / 2;
+                else if (adjust < -(INT64)(period_usec / 2))
+                    adjust = -(INT64)(period_usec / 2);
 
-                period->last_time += period->period_usec;
+                step = period->num * 1000000 + period->last_time_rem;
+                period->last_time += step / period->denom;
+                period->last_time_rem = step % period->denom;
             }
         }
-        delay.QuadPart = -((INT64)period->period_usec + adjust) * 10;
+        delay.QuadPart = -((INT64)period_usec + adjust) * 10;
 
         LIST_FOR_EACH_ENTRY(stream, &period->streams, struct pipewire_stream, period_entry)
         {
@@ -4251,6 +4350,8 @@ static void pipewire_period_timer_loop(void *args)
             {
                 UINT32 adv = min(stream->period_bytes, stream->held_bytes);
 
+                if (graph_is_behind(stream, period_usec))
+                    continue;
                 stream->lcl_offs_bytes += adv;
                 stream->lcl_offs_bytes %= stream->real_bufsize_bytes;
                 stream->held_bytes -= adv;
@@ -4306,13 +4407,13 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
 
     LIST_FOR_EACH_ENTRY(period, &active_periods, struct pipewire_period, entry)
     {
-        if (period->period_usec == stream->mmdev_period_usec &&
+        if (period->num * stream->period_denom == stream->period_num * period->denom &&
             !strcmp(period->device, stream->device))
         {
             stream->period = period;
             list_add_tail(&period->streams, &stream->period_entry);
-            TRACE("stream %p joins period %p (%llu us, dev %s).\n", stream, period,
-                  (unsigned long long)period->period_usec, debugstr_a(period->device));
+            TRACE("stream %p joins period %p (%llu/%u s, dev %s).\n", stream, period,
+                  (unsigned long long)period->num, period->denom, debugstr_a(period->device));
             return S_OK;
         }
     }
@@ -4324,7 +4425,8 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
         free(period);
         return E_OUTOFMEMORY;
     }
-    period->period_usec = stream->mmdev_period_usec;
+    period->num = stream->period_num;
+    period->denom = stream->period_denom;
     list_init(&period->streams);
     stream->period = period;
     list_add_tail(&period->streams, &stream->period_entry);
@@ -4332,8 +4434,8 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
 
     if (create_unix_thread(&period->timer_thread, name, pipewire_period_timer_loop, period))
     {
-        ERR("Failed to create timer thread for period %llu us.\n",
-            (unsigned long long)stream->mmdev_period_usec);
+        ERR("Failed to create timer thread for period %llu/%u s.\n",
+            (unsigned long long)stream->period_num, stream->period_denom);
         list_remove(&stream->period_entry);
         list_remove(&period->entry);
         stream->period = NULL;
@@ -4341,8 +4443,8 @@ static HRESULT pipewire_add_stream_to_period(struct pipewire_stream *stream)
         free(period);
         return E_FAIL;
     }
-    TRACE("stream %p created period %p (%llu us, dev %s).\n", stream, period,
-          (unsigned long long)period->period_usec, debugstr_a(period->device));
+    TRACE("stream %p created period %p (%llu/%u s, dev %s).\n", stream, period,
+          (unsigned long long)period->num, period->denom, debugstr_a(period->device));
     return S_OK;
 }
 
@@ -5009,6 +5111,10 @@ static NTSTATUS pipewire_set_volumes(void *args)
     struct pipewire_stream *stream = handle_get_stream(params->stream);
     unsigned int i;
 
+    /* Windows keeps these volumes for an exclusive stream but does not apply them. */
+    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+        return STATUS_SUCCESS;
+
     pw_thread_loop_lock(pw_loop_global);
     if (stream_valid(stream))
         for (i = 0; i < stream->info.channels; i++)
@@ -5064,6 +5170,11 @@ static NTSTATUS pipewire_set_sample_rate(void *args)
         hr = E_NOTIMPL;
         goto exit;
     }
+    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
+    {
+        hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        goto exit;
+    }
     if (stream->locked)
     {
         hr = AUDCLNT_E_BUFFER_OPERATION_PENDING;
@@ -5079,11 +5190,11 @@ static NTSTATUS pipewire_set_sample_rate(void *args)
         goto exit;
     }
 
-    if (!calc_period_bytes(stream->mmdev_period_usec, (UINT32)params->rate, 1000000,
+    if (!calc_period_bytes(stream->period_num, (UINT32)params->rate, stream->period_denom,
                            stream->frame_size, &period_bytes))
     {
         WARN("Invalid period after rate change: %llu us at %u Hz.\n",
-             (unsigned long long)stream->mmdev_period_usec, (unsigned)params->rate);
+             (unsigned long long)stream->period_num, (unsigned)params->rate);
         hr = E_INVALIDARG;
         goto exit;
     }
