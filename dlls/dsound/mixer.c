@@ -703,7 +703,13 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
 
 	hr = IAudioClient_GetCurrentPadding(device->client, &pad_frames);
 	if(FAILED(hr)){
-		WARN("GetCurrentPadding failed: %08lx\n", hr);
+		if (hr != AUDCLNT_E_DEVICE_INVALIDATED && hr != AUDCLNT_E_SERVICE_NOT_RUNNING)
+			WARN("GetCurrentPadding failed: %08lx\n", hr);
+		else if (!device->lost) {
+			WARN("device lost: %08lx\n", hr);
+			device->lost = TRUE;
+			device->reopen_time = GetTickCount();
+		}
 		LeaveCriticalSection(&device->mixlock);
 		return;
 	}
@@ -777,6 +783,37 @@ static void DSOUND_PerformMix(DirectSoundDevice *device)
 	/* **** */
 }
 
+/* Lock order as in IDirectSound8Impl_SetCooperativeLevel: buffer_list_lock, then mixlock. */
+static void DSOUND_ReopenLostDevice(DirectSoundDevice *device)
+{
+	IMMDevice *mmdevice;
+	GUID guid;
+	HRESULT hr;
+
+	if ((LONG)(GetTickCount() - device->reopen_time) < 0)
+		return;
+	device->reopen_time = GetTickCount() + 250;
+
+	if (FAILED(GetDeviceID(&device->default_guid, &guid)) ||
+			FAILED(get_mmdevice(eRender, &guid, &mmdevice)))
+		return;
+
+	AcquireSRWLockExclusive(&device->buffer_list_lock);
+	EnterCriticalSection(&device->mixlock);
+
+	IMMDevice_Release(device->mmdevice);
+	device->mmdevice = mmdevice;
+	device->guid = guid;
+	hr = DSOUND_ReopenDevice(device, device->priolevel == DSSCL_WRITEPRIMARY);
+	if (SUCCEEDED(hr)) {
+		TRACE("reopened %s\n", debugstr_guid(&guid));
+		device->lost = FALSE;
+	}
+
+	LeaveCriticalSection(&device->mixlock);
+	ReleaseSRWLockExclusive(&device->buffer_list_lock);
+}
+
 DWORD CALLBACK DSOUND_mixthread(void *p)
 {
 	DirectSoundDevice *dev = p;
@@ -801,6 +838,9 @@ DWORD CALLBACK DSOUND_mixthread(void *p)
 		AcquireSRWLockShared(&dev->buffer_list_lock);
 		DSOUND_PerformMix(dev);
 		ReleaseSRWLockShared(&dev->buffer_list_lock);
+
+		if (dev->lost && !IsEqualGUID(&dev->default_guid, &GUID_NULL))
+			DSOUND_ReopenLostDevice(dev);
 	}
 	return 0;
 }
