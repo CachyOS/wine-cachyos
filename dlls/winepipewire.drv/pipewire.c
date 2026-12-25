@@ -215,6 +215,7 @@ struct pipewire_stream
     UINT32 cap_next_seq;  /* consumer-private: sequence expected next */
 
     INT64 clock_lastpos, clock_written;
+    INT64 clock_qpc; /* QPC of the timer's last step, or the time since it while stopped */
     /* atomic: process callback relaxed-increments, timer/control relaxed-load */
     UINT32 underrun_count, overrun_count, bad_buffer_count;
     UINT32 ring_warned;   /* RING_OP_* bits already reported for this stream */
@@ -4293,6 +4294,7 @@ static void pipewire_advance(struct pipewire_stream *stream, UINT64 period_usec)
     if (stream->dataflow == eRender)
     {
         UINT32 adv = min(stream->period_bytes, stream->held_bytes);
+        LARGE_INTEGER stamp;
 
         /* Waiting keeps pa_held_bytes of an exclusive stream within the ring. */
         if (is_double_buffered(stream))
@@ -4306,6 +4308,8 @@ static void pipewire_advance(struct pipewire_stream *stream, UINT64 period_usec)
             stream->lcl_offs_bytes += adv;
             stream->lcl_offs_bytes %= stream->real_bufsize_bytes;
             stream->held_bytes -= adv;
+            NtQueryPerformanceCounter(&stamp, NULL);
+            stream->clock_qpc = stamp.QuadPart;
         }
     }
     else
@@ -4524,6 +4528,7 @@ static NTSTATUS pipewire_start(void *args)
 {
     struct start_params *params = args;
     struct pipewire_stream *stream = handle_get_stream(params->stream);
+    LARGE_INTEGER stamp;
 
     TRACE("stream %p.\n", stream);
     params->result = S_OK;
@@ -4579,6 +4584,9 @@ static NTSTATUS pipewire_start(void *args)
         stream->held_bytes < 2 * stream->period_bytes)
         NtSetEvent(stream->event, NULL);
 
+    NtQueryPerformanceCounter(&stamp, NULL);
+    stream->clock_qpc = stamp.QuadPart - stream->clock_qpc;
+
     pw_thread_loop_unlock(pw_loop_global);
     return STATUS_SUCCESS;
 }
@@ -4587,6 +4595,7 @@ static NTSTATUS pipewire_stop(void *args)
 {
     struct stop_params *params = args;
     struct pipewire_stream *stream = handle_get_stream(params->stream);
+    LARGE_INTEGER stamp;
 
     TRACE("stream %p.\n", stream);
     pw_thread_loop_lock(pw_loop_global);
@@ -4610,6 +4619,8 @@ static NTSTATUS pipewire_stop(void *args)
     /* after set_active(false): its data-loop barrier has drained any
      * in-flight callback, so no reader can still observe started=TRUE */
     __atomic_store_n(&stream->started, FALSE, __ATOMIC_RELEASE);
+    NtQueryPerformanceCounter(&stamp, NULL);
+    stream->clock_qpc = stamp.QuadPart - stream->clock_qpc;
     pw_thread_loop_unlock(pw_loop_global);
     params->result = S_OK;
     return STATUS_SUCCESS;
@@ -4727,7 +4738,7 @@ static NTSTATUS pipewire_reset(void *args)
             params->result = ring_op_hresult(res);
             return STATUS_SUCCESS;
         }
-        stream->clock_lastpos = stream->clock_written = 0;
+        stream->clock_lastpos = stream->clock_written = stream->clock_qpc = 0;
         stream->lcl_offs_bytes = 0;
         stream->held_bytes = 0;
     }
@@ -4787,9 +4798,26 @@ static BOOL alloc_tmp_buffer(struct pipewire_stream *stream, SIZE_T bytes)
     return TRUE;
 }
 
+/* Loop lock held. */
+static UINT32 frames_since_timer_step(const struct pipewire_stream *stream, LARGE_INTEGER *stamp)
+{
+    UINT64 queued = min(stream->held_bytes, stream->period_bytes) / stream->frame_size;
+    INT64 elapsed = stream->clock_qpc;
+    LARGE_INTEGER freq;
+
+    NtQueryPerformanceCounter(stamp, &freq);
+    if (stream->share != AUDCLNT_SHAREMODE_EXCLUSIVE || stream->dataflow != eRender)
+        return 0;
+    if (stream->started)
+        elapsed = stamp->QuadPart - elapsed;
+    return min((UINT64)elapsed * stream->info.rate / freq.QuadPart, queued);
+}
+
 static UINT32 pipewire_render_padding(struct pipewire_stream *stream)
 {
-    return stream->held_bytes / stream->frame_size;
+    LARGE_INTEGER stamp;
+
+    return stream->held_bytes / stream->frame_size - frames_since_timer_step(stream, &stamp);
 }
 
 static UINT32 pipewire_capture_padding(struct pipewire_stream *stream)
@@ -4844,7 +4872,7 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
     /* UINT64: SIZE_T is 32 bits on the i386 unixlib, where this sum wraps and
      * lets an oversized frame count past the guard. */
     if (!is_double_buffered(stream) &&
-        (UINT64)(stream->held_bytes / stream->frame_size) + params->frames > stream->bufsize_frames)
+        (UINT64)pipewire_render_padding(stream) + params->frames > stream->bufsize_frames)
     {
         pw_thread_loop_unlock(pw_loop_global);
         params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
@@ -5187,6 +5215,7 @@ static NTSTATUS pipewire_get_position(void *args)
 {
     struct get_position_params *params = args;
     struct pipewire_stream *stream = handle_get_stream(params->stream);
+    LARGE_INTEGER stamp;
 
     pw_thread_loop_lock(pw_loop_global);
     if (!stream_valid(stream))
@@ -5203,6 +5232,8 @@ static NTSTATUS pipewire_get_position(void *args)
     if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE || params->device)
         *params->pos /= stream->frame_size;
 
+    *params->pos += frames_since_timer_step(stream, &stamp);
+
     if (*params->pos < stream->clock_lastpos)
         *params->pos = stream->clock_lastpos;
     else
@@ -5210,11 +5241,7 @@ static NTSTATUS pipewire_get_position(void *args)
     pw_thread_loop_unlock(pw_loop_global);
 
     if (params->qpctime)
-    {
-        LARGE_INTEGER stamp;
-        NtQueryPerformanceCounter(&stamp, NULL);
         *params->qpctime = stamp.QuadPart;
-    }
 
     params->result = S_OK;
     return STATUS_SUCCESS;
