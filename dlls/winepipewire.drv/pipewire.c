@@ -192,7 +192,9 @@ struct pipewire_stream
     UINT32 period_denom;
     UINT64 stalled_usec; /* timer thread */
     UINT32 stalled_mark; /* timer thread */
+    BOOL buffer_due;     /* timer thread */
     SIZE_T cycle_bytes;  /* atomic: 0 before the first graph cycle */
+    SIZE_T primed_cycle; /* callback-private, reset by Start: the cycle_bytes in reserve */
 
     /* Capture staging ring: the process callback appends raw bytes and the
      * timer thread slices period-sized packets out of it.  A slot's bytes
@@ -245,6 +247,13 @@ typedef struct _ACPacket
 } ACPacket;
 
 C_ASSERT(sizeof(ACPacket) % _Alignof(ACPacket) == 0);
+
+/* The app and the device exchange one whole buffer per event. */
+static BOOL is_double_buffered(const struct pipewire_stream *stream)
+{
+    return stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+           (stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK);
+}
 
 enum pw_device_bus
 {
@@ -3242,6 +3251,19 @@ static void apply_volume(const struct pipewire_stream *stream, const float *vol,
     }
 }
 
+/* Process callback.  The app has the period less one graph cycle to refill a buffer, so a
+ * cycle near or above the period needs one more cycle in the ring. */
+static SIZE_T update_cycle_bytes(struct pipewire_stream *stream, SIZE_T bytes)
+{
+    SIZE_T cycle = bytes;
+
+    if (is_double_buffered(stream))
+        cycle = bytes / 2 * 3 < stream->period_bytes ? 0 :
+                min(bytes, stream->real_bufsize_bytes - 3 * stream->period_bytes);
+    __atomic_store_n(&stream->cycle_bytes, cycle, __ATOMIC_RELAXED);
+    return cycle;
+}
+
 /* Foreign PipeWire thread: no Wine calls.  The release store to seq publishes
  * the slot, so the consumer never sees a half-filled entry. */
 static void stream_journal_record(struct pipewire_stream *stream, enum pw_stream_state old,
@@ -3338,6 +3360,8 @@ static void on_stream_process(void *data)
     {
         UINT32 maxsize = d->maxsize;
         UINT32 req_frames, need_bytes, n, c;
+        SIZE_T cycle;
+        BOOL priming;
         float vol[PW_CHANNELS_MAX];
 
         if (!b->requested || b->requested > maxsize / stream->frame_size)
@@ -3348,12 +3372,20 @@ static void on_stream_process(void *data)
 
         if (__atomic_load_n(&stream->started, __ATOMIC_ACQUIRE))
         {
-            __atomic_store_n(&stream->cycle_bytes, need_bytes, __ATOMIC_RELAXED);
-
             /* copy_from_ring wraps once, so a count above the ring size
              * would read past the allocation. */
             n = min(need_bytes, __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE));
             n = min(n, stream->real_bufsize_bytes);
+            cycle = update_cycle_bytes(stream, need_bytes);
+            /* One silent cycle builds the reserve.  The resampler varies the size a little. */
+            priming = is_double_buffered(stream) &&
+                      cycle > stream->primed_cycle + stream->primed_cycle / 4;
+            if (priming)
+            {
+                if (n >= cycle)
+                    stream->primed_cycle = cycle;
+                n = 0;
+            }
             copy_from_ring(d->data, stream->local_buffer, stream->real_bufsize_bytes,
                            stream->pa_offs_bytes, n);
             for (c = 0; c < stream->info.channels; c++)
@@ -3362,7 +3394,8 @@ static void on_stream_process(void *data)
             if (n < need_bytes)
             {
                 silence_buffer(stream->info.format, (BYTE *)d->data + n, need_bytes - n);
-                __atomic_add_fetch(&stream->underrun_count, 1, __ATOMIC_RELAXED);
+                if (!priming)
+                    __atomic_add_fetch(&stream->underrun_count, 1, __ATOMIC_RELAXED);
             }
             stream->pa_offs_bytes = (stream->pa_offs_bytes + n) % stream->real_bufsize_bytes;
             __atomic_sub_fetch(&stream->pa_held_bytes, n, __ATOMIC_RELEASE);
@@ -3383,6 +3416,8 @@ static void on_stream_process(void *data)
             UINT32 avail = min(d->chunk->size, d->maxsize - offs);
             const BYTE *src = (const BYTE *)d->data + offs;
             SIZE_T n = avail;
+
+            update_cycle_bytes(stream, n);
 
             /* cap_w_fill carries across callbacks, so a partial frame would
              * rotate channels for the rest of the stream: drop it and flag the
@@ -3808,7 +3843,7 @@ static NTSTATUS pipewire_create_stream(void *args)
     struct create_stream_params *params = args;
     struct pipewire_stream *stream;
     SIZE_T bufsize_bytes, size;
-    UINT32 ring_buffers = 2;
+    UINT32 ring_buffers;
     BOOL capture_sink;
     UINT32 i;
     HRESULT hr;
@@ -3821,14 +3856,6 @@ static NTSTATUS pipewire_create_stream(void *args)
     {
         WARN("PipeWire main loop not running.\n");
         params->result = AUDCLNT_E_ENDPOINT_CREATE_FAILED;
-        return STATUS_SUCCESS;
-    }
-
-    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
-        (params->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK))
-    {
-        FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
-        params->result = AUDCLNT_E_DEVICE_IN_USE;
         return STATUS_SUCCESS;
     }
 
@@ -3942,14 +3969,18 @@ static NTSTATUS pipewire_create_stream(void *args)
 
     stream->rate_connected = stream->info.rate;
 
+    /* The app queues two buffers at most.  One more covers the phase between timer and
+     * graph, 200 ms a long graph cycle. */
+    if (is_double_buffered(stream) ||
+        (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE && stream->dataflow == eRender))
+        ring_buffers = 3 + stream->info.rate / 5 / stream->bufsize_frames;
+    else
+        ring_buffers = stream->dataflow == eRender ? 2 : 1;
+
     list_init(&stream->packet_free_head);
     list_init(&stream->packet_filled_head);
     if (stream->dataflow == eRender)
     {
-        /* The app queues two buffers at most.  One more covers the phase between timer and
-         * graph, 200 ms a long graph cycle. */
-        if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
-            ring_buffers = 3 + stream->info.rate / 5 / stream->bufsize_frames;
         if (!size_mul(bufsize_bytes, ring_buffers, &stream->real_bufsize_bytes) ||
             stream->real_bufsize_bytes > UINT32_MAX)
         {
@@ -3981,8 +4012,8 @@ static NTSTATUS pipewire_create_stream(void *args)
             }
         }
         stream->bufsize_frames = bufsize_bytes / stream->frame_size;
-        stream->real_bufsize_bytes = bufsize_bytes;
-        if (stream->real_bufsize_bytes > UINT32_MAX)
+        if (!size_mul(bufsize_bytes, ring_buffers, &stream->real_bufsize_bytes) ||
+            stream->real_bufsize_bytes > UINT32_MAX)
         {
             WARN("Capture buffer size too large (%lu frames).\n",
                  (unsigned long)stream->bufsize_frames);
@@ -4186,15 +4217,22 @@ static struct cap_slot *cap_claim_slot(struct pipewire_stream *stream, UINT32 *o
  * slots it has claimed. */
 static void pipewire_read(struct pipewire_stream *stream)
 {
+    SIZE_T max_held = stream->real_bufsize_bytes;
     struct cap_slot *slot;
     UINT32 idx, seq;
+
+    /* The app takes one packet per event, so a longer queue would stay as latency. */
+    if (is_double_buffered(stream))
+        max_held = 3 * stream->period_bytes +
+                   __atomic_load_n(&stream->cycle_bytes, __ATOMIC_RELAXED);
 
     while ((slot = cap_claim_slot(stream, &idx, &seq)))
     {
         ACPacket *p, *next;
         LARGE_INTEGER stamp;
 
-        if (!(p = (ACPacket *)list_head(&stream->packet_free_head)))
+        if (stream->held_bytes >= max_held ||
+            !(p = (ACPacket *)list_head(&stream->packet_free_head)))
         {
             p = (ACPacket *)list_head(&stream->packet_filled_head);
             if (!p)
@@ -4203,8 +4241,8 @@ static void pipewire_read(struct pipewire_stream *stream)
                 return;
             }
             /* Recycle the oldest packet, like the ring, and flag its
-             * successor, which now follows the gap.  The free list is empty,
-             * so the successor exists. */
+             * successor, which now follows the gap.  The free list is empty or
+             * three packets are held, so the successor exists. */
             next = (ACPacket *)p->entry.next;
             next->discont = 1;
         }
@@ -4247,6 +4285,43 @@ static BOOL graph_is_behind(struct pipewire_stream *stream, UINT64 period_usec)
     return stream->stalled_usec < 1000000 &&
            __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE) >
            stream->held_bytes + cycle + stream->period_bytes;
+}
+
+/* Timer thread, loop lock held. */
+static void pipewire_advance(struct pipewire_stream *stream, UINT64 period_usec)
+{
+    if (stream->dataflow == eRender)
+    {
+        UINT32 adv = min(stream->period_bytes, stream->held_bytes);
+
+        /* Waiting keeps pa_held_bytes of an exclusive stream within the ring. */
+        if (is_double_buffered(stream))
+            stream->buffer_due =
+                    __atomic_load_n(&stream->pa_held_bytes, __ATOMIC_ACQUIRE) <=
+                    stream->held_bytes + __atomic_load_n(&stream->cycle_bytes, __ATOMIC_RELAXED);
+        else
+            stream->buffer_due = !graph_is_behind(stream, period_usec);
+        if (stream->buffer_due)
+        {
+            stream->lcl_offs_bytes += adv;
+            stream->lcl_offs_bytes %= stream->real_bufsize_bytes;
+            stream->held_bytes -= adv;
+        }
+    }
+    else
+    {
+        pipewire_read(stream);
+        stream->buffer_due = stream->held_bytes != 0;
+    }
+
+    if (!is_double_buffered(stream))
+        return;
+
+    /* Some apps wait for the event without a timeout, so a stuck graph must not stop it. */
+    stream->stalled_usec = stream->buffer_due ? 0 : stream->stalled_usec + period_usec;
+    if (stream->stalled_usec >= 1000000 + period_usec ||
+        __atomic_load_n(&stream->disconnect, __ATOMIC_ACQUIRE))
+        stream->buffer_due = TRUE;
 }
 
 static void pipewire_period_timer_loop(void *args)
@@ -4352,20 +4427,8 @@ static void pipewire_period_timer_loop(void *args)
 
         LIST_FOR_EACH_ENTRY(stream, &period->streams, struct pipewire_stream, period_entry)
         {
-            if (!stream->started)
-                continue;
-            if (stream->dataflow == eRender)
-            {
-                UINT32 adv = min(stream->period_bytes, stream->held_bytes);
-
-                if (graph_is_behind(stream, period_usec))
-                    continue;
-                stream->lcl_offs_bytes += adv;
-                stream->lcl_offs_bytes %= stream->real_bufsize_bytes;
-                stream->held_bytes -= adv;
-            }
-            else
-                pipewire_read(stream);
+            if (stream->started)
+                pipewire_advance(stream, period_usec);
         }
 
         LIST_FOR_EACH_ENTRY(stream, &period->streams, struct pipewire_stream, period_entry)
@@ -4394,7 +4457,8 @@ static void pipewire_period_timer_loop(void *args)
                 WARN("stream %p first bad process buffer (count %u).\n", stream, n);
                 stream->bad_buffer_logged = TRUE;
             }
-            if (stream->event)
+            if (stream->event &&
+                (!is_double_buffered(stream) || (stream->started && stream->buffer_due)))
                 NtSetEvent(stream->event, NULL);
         }
 
@@ -4485,6 +4549,8 @@ static NTSTATUS pipewire_start(void *args)
         return STATUS_SUCCESS;
     }
 
+    stream->primed_cycle = 0;
+
     /* Publish started first: once active, the callback must not see
      * started=FALSE on a stream that is producing.  set_active precedes
      * add_stream_to_period so a failed activation leaves nothing linked. */
@@ -4508,6 +4574,10 @@ static NTSTATUS pipewire_start(void *args)
         pw_thread_loop_unlock(pw_loop_global);
         return STATUS_SUCCESS;
     }
+
+    if (is_double_buffered(stream) && stream->dataflow == eRender &&
+        stream->held_bytes < 2 * stream->period_bytes)
+        NtSetEvent(stream->event, NULL);
 
     pw_thread_loop_unlock(pw_loop_global);
     return STATUS_SUCCESS;
@@ -4756,6 +4826,13 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
         return STATUS_SUCCESS;
     }
 
+    if (is_double_buffered(stream) && params->frames != stream->bufsize_frames)
+    {
+        pw_thread_loop_unlock(pw_loop_global);
+        params->result = AUDCLNT_E_BUFFER_SIZE_ERROR;
+        return STATUS_SUCCESS;
+    }
+
     if (!params->frames)
     {
         pw_thread_loop_unlock(pw_loop_global);
@@ -4766,7 +4843,8 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
 
     /* UINT64: SIZE_T is 32 bits on the i386 unixlib, where this sum wraps and
      * lets an oversized frame count past the guard. */
-    if ((UINT64)(stream->held_bytes / stream->frame_size) + params->frames > stream->bufsize_frames)
+    if (!is_double_buffered(stream) &&
+        (UINT64)(stream->held_bytes / stream->frame_size) + params->frames > stream->bufsize_frames)
     {
         pw_thread_loop_unlock(pw_loop_global);
         params->result = AUDCLNT_E_BUFFER_TOO_LARGE;
@@ -4775,7 +4853,8 @@ static NTSTATUS pipewire_get_render_buffer(void *args)
 
     bytes = params->frames * stream->frame_size;
     wri_offs_bytes = (stream->lcl_offs_bytes + stream->held_bytes) % stream->real_bufsize_bytes;
-    if (wri_offs_bytes + bytes > stream->real_bufsize_bytes)
+    /* Windows shows a double-buffered app the same address each time. */
+    if (is_double_buffered(stream) || wri_offs_bytes + bytes > stream->real_bufsize_bytes)
     {
         if (!alloc_tmp_buffer(stream, bytes))
         {
@@ -4832,7 +4911,7 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
         return STATUS_SUCCESS;
     }
-    if (!stream->locked || !params->written_frames)
+    if (!stream->locked || (!params->written_frames && !is_double_buffered(stream)))
     {
         stream->locked = 0;
         pw_thread_loop_unlock(pw_loop_global);
@@ -4848,6 +4927,24 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
         pw_thread_loop_unlock(pw_loop_global);
         params->result = AUDCLNT_E_INVALID_SIZE;
         return STATUS_SUCCESS;
+    }
+
+    if (is_double_buffered(stream))
+    {
+        if (params->written_frames != stream->bufsize_frames)
+        {
+            pw_thread_loop_unlock(pw_loop_global);
+            params->result = AUDCLNT_E_BUFFER_SIZE_ERROR;
+            return STATUS_SUCCESS;
+        }
+        /* Windows takes a third buffer without an error and drops it. */
+        if (stream->held_bytes >= 2 * stream->period_bytes)
+        {
+            stream->locked = 0;
+            pw_thread_loop_unlock(pw_loop_global);
+            params->result = S_OK;
+            return STATUS_SUCCESS;
+        }
     }
 
     if (stream->locked >= 0)
@@ -4889,6 +4986,11 @@ static NTSTATUS pipewire_release_render_buffer(void *args)
         __atomic_add_fetch(&stream->pa_held_bytes, written_bytes, __ATOMIC_RELEASE);
     stream->clock_written += written_bytes;
     stream->locked = 0;
+
+    /* An app that woke late got one event for two steps of the timer. */
+    if (is_double_buffered(stream) && stream->started &&
+        stream->held_bytes < 2 * stream->period_bytes)
+        NtSetEvent(stream->event, NULL);
 
     pw_thread_loop_unlock(pw_loop_global);
     params->result = S_OK;
@@ -4987,7 +5089,9 @@ static NTSTATUS pipewire_get_current_padding(void *args)
         return STATUS_SUCCESS;
     }
 
-    if (stream->dataflow == eRender)
+    if (is_double_buffered(stream))
+        *params->padding = stream->bufsize_frames;
+    else if (stream->dataflow == eRender)
         *params->padding = pipewire_render_padding(stream);
     else
         *params->padding = pipewire_capture_padding(stream);
@@ -5026,7 +5130,10 @@ static NTSTATUS pipewire_get_latency(void *args)
         return STATUS_SUCCESS;
     }
     lat = stream->period_bytes / stream->frame_size;
-    *params->latency = (lat * 10000000) / stream->info.rate + stream->def_period;
+    if (is_double_buffered(stream))
+        *params->latency = (lat * 10000000 + stream->info.rate / 2) / stream->info.rate;
+    else
+        *params->latency = (lat * 10000000) / stream->info.rate + stream->def_period;
     TRACE("stream %p latency %u ms.\n", stream, (unsigned)(*params->latency / 10000));
     pw_thread_loop_unlock(pw_loop_global);
     params->result = S_OK;
@@ -5147,7 +5254,7 @@ static NTSTATUS pipewire_set_event_handle(void *args)
         hr = AUDCLNT_E_DEVICE_INVALIDATED;
     else if (!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK))
         hr = AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED;
-    else if (stream->event)
+    else if (stream->event && !is_double_buffered(stream))
         hr = HRESULT_FROM_WIN32(ERROR_INVALID_NAME);
     else
         stream->event = params->event;
