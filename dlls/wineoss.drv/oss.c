@@ -525,7 +525,7 @@ static HRESULT setup_oss_device(AUDCLNT_SHAREMODE share, int fd, const WAVEFORMA
 
     if(share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
             fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE){
-        if(fmtex->dwChannelMask == 0 || fmtex->dwChannelMask & SPEAKER_RESERVED)
+        if(fmtex->dwChannelMask & SPEAKER_RESERVED)
             ret = S_FALSE;
     }
 
