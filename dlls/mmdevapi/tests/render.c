@@ -1913,6 +1913,107 @@ static void test_exclusive_event(void)
     CloseHandle(event);
 }
 
+static HRESULT init_exclusive(IAudioClient **ac, REFERENCE_TIME period)
+{
+    WAVEFORMATEX *pwfx;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(*ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+    hr = IAudioClient_Initialize(*ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, period, pwfx, NULL);
+    CoTaskMemFree(pwfx);
+    return hr;
+}
+
+static void test_exclusive_second_client(void)
+{
+    IAudioClient *ac, *ac2;
+    STARTUPINFOA si = { sizeof(si) };
+    char cmdline[MAX_PATH], **argv;
+    PROCESS_INFORMATION pi;
+    WAVEFORMATEX fmt;
+    HANDLE ready;
+    HRESULT hr;
+    DWORD r;
+    int i;
+
+    if (init_exclusive(&ac, 0) != S_OK)
+    {
+        skip("Exclusive mode is not available\n");
+        IAudioClient_Release(ac);
+        return;
+    }
+
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second exclusive client returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    hr = init_exclusive(&ac2, 1);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second client with a bad period returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = 1000000;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = 4;
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+    fmt.cbSize = 0;
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 0, &fmt, NULL);
+    ok(hr == AUDCLNT_E_UNSUPPORTED_FORMAT, "Initialize at 1 MHz returns %08lx\n", hr);
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == S_OK, "Initialize after a failed one returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+
+    ready = CreateEventA(NULL, TRUE, FALSE, "winetest_mmdevapi_exclusive");
+    winetest_get_mainargs(&argv);
+    sprintf(cmdline, "\"%s\" render exclusive", argv[0]);
+    ok(CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi),
+       "CreateProcess failed: %lu\n", GetLastError());
+    r = WaitForSingleObject(ready, 10000);
+    ok(r == WAIT_OBJECT_0, "The child did not start: %lx\n", r);
+    hr = init_exclusive(&ac, 0);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Client next to another process returns %08lx\n", hr);
+    IAudioClient_Release(ac);
+
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(ready);
+    for (i = 0; i < 100; i++)
+    {
+        hr = init_exclusive(&ac, 0);
+        IAudioClient_Release(ac);
+        if (hr != AUDCLNT_E_DEVICE_IN_USE) break;
+        Sleep(10);
+    }
+    ok(hr == S_OK, "Initialize after the owner was killed returns %08lx\n", hr);
+}
+
+static void exclusive_child(void)
+{
+    HANDLE ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, "winetest_mmdevapi_exclusive");
+    IAudioClient *ac;
+    HRESULT hr;
+
+    hr = init_exclusive(&ac, 0);
+    ok(hr == S_OK, "Initialize in the child returns %08lx\n", hr);
+    SetEvent(ready);
+    Sleep(20000); /* until the parent terminates this process */
+}
+
 static void test_session(void)
 {
     IAudioClient *ses1_ac1, *ses1_ac2, *cap_ac;
@@ -3164,6 +3265,7 @@ START_TEST(render)
 {
     HRESULT hr;
     DWORD mode;
+    char **argv;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void**)&mme);
@@ -3184,6 +3286,13 @@ START_TEST(render)
         goto cleanup;
     }
 
+    if (winetest_get_mainargs(&argv) >= 3 && !strcmp(argv[2], "exclusive"))
+    {
+        exclusive_child();
+        IMMDevice_Release(dev);
+        goto cleanup;
+    }
+
     test_audioclient();
     test_invalid_sample_rate();
     test_references();
@@ -3199,6 +3308,7 @@ START_TEST(render)
     test_clock(0);
     test_exclusive_init();
     test_exclusive_event();
+    test_exclusive_second_client();
     test_session();
     test_streamvolume();
     test_channelvolume();

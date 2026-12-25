@@ -1339,6 +1339,64 @@ static void test_exclusive_event(void)
     CloseHandle(event);
 }
 
+static HRESULT init_exclusive(IAudioClient **ac, REFERENCE_TIME period)
+{
+    WAVEFORMATEX *pwfx;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(*ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+    hr = IAudioClient_Initialize(*ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, period, pwfx, NULL);
+    CoTaskMemFree(pwfx);
+    return hr;
+}
+
+static void test_exclusive_second_client(void)
+{
+    IAudioClient *ac, *ac2;
+    WAVEFORMATEX fmt;
+    HRESULT hr;
+
+    if (init_exclusive(&ac, 0) != S_OK)
+    {
+        skip("Exclusive mode is not available\n");
+        IAudioClient_Release(ac);
+        return;
+    }
+
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second exclusive client returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    hr = init_exclusive(&ac2, 1);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second client with a bad period returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = 1000000;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = 4;
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+    fmt.cbSize = 0;
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 0, &fmt, NULL);
+    ok(hr == AUDCLNT_E_UNSUPPORTED_FORMAT, "Initialize at 1 MHz returns %08lx\n", hr);
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == S_OK, "Initialize after a failed one returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+}
+
 START_TEST(capture)
 {
     HRESULT hr;
@@ -1370,6 +1428,7 @@ START_TEST(capture)
     test_marshal();
     test_render_loopback();
     test_exclusive_event();
+    test_exclusive_second_client();
     test_formats(AUDCLNT_SHAREMODE_EXCLUSIVE, FALSE);
     test_formats(AUDCLNT_SHAREMODE_SHARED, FALSE);
     test_formats(AUDCLNT_SHAREMODE_EXCLUSIVE, TRUE);
