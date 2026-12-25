@@ -202,6 +202,41 @@ static HRESULT stream_release(stream_handle stream)
     return params.result;
 }
 
+/* The server drops the claim when its owner dies.  Win32 names cannot reach this directory. */
+static HRESULT claim_endpoint(struct audio_client *client)
+{
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING str;
+    WCHAR name[128], *id;
+    NTSTATUS status;
+    HRESULT hr;
+
+    if (FAILED(hr = IMMDevice_GetId(client->parent, &id)))
+        return hr;
+    swprintf(name, ARRAY_SIZE(name), L"\\KernelObjects\\__wine_mmdevapi_exclusive_%s", id);
+    CoTaskMemFree(id);
+
+    RtlInitUnicodeString(&str, name);
+    InitializeObjectAttributes(&attr, &str, 0, NULL, NULL);
+    status = NtCreateEvent(&client->endpoint_claim, SYNCHRONIZE, &attr, NotificationEvent, FALSE);
+    if (status == STATUS_OBJECT_NAME_COLLISION) {
+        /* An app may open the new stream before it releases the one that lost its device. */
+        unclaim_disconnected_clients();
+        status = NtCreateEvent(&client->endpoint_claim, SYNCHRONIZE, &attr, NotificationEvent,
+                               FALSE);
+    }
+    if (status == STATUS_OBJECT_NAME_COLLISION)
+        return AUDCLNT_E_DEVICE_IN_USE;
+    return status ? HRESULT_FROM_NT(status) : S_OK;
+}
+
+void unclaim_endpoint(struct audio_client *client)
+{
+    if (client->endpoint_claim)
+        NtClose(client->endpoint_claim);
+    client->endpoint_claim = NULL;
+}
+
 static BOOL query_productname(void *data, LANGANDCODEPAGE *lang, LPVOID *buffer, UINT *len)
 {
     WCHAR pn[37], *name;
@@ -517,7 +552,13 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
         client->dataflow = eCapture;
     }
 
+    if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE && FAILED(hr = claim_endpoint(client))) {
+        sessions_unlock();
+        return hr;
+    }
+
     if (FAILED(params.result = adjust_timing(client, force_def_period, &duration, &period, mode, flags))) {
+        unclaim_endpoint(client);
         sessions_unlock();
         return params.result;
     }
@@ -539,6 +580,7 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
     free(name);
 
     if (FAILED(params.result)) {
+        unclaim_endpoint(client);
         sessions_unlock();
         return params.result;
     }
@@ -556,6 +598,7 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
 exit:
     if (FAILED(params.result)) {
         stream_release(stream);
+        unclaim_endpoint(client);
         free(client->vols);
         client->vols = NULL;
     } else {
@@ -744,6 +787,7 @@ static ULONG WINAPI client_Release(IAudioClient3 *iface)
 
         if (This->stream)
             stream_release(This->stream);
+        unclaim_endpoint(This);
 
         free(This->device_name);
         free(This);

@@ -841,6 +841,26 @@ struct disconnect_call {
     AudioSessionDisconnectReason reason;
 };
 
+/* Called with the sessions lock held. */
+void unclaim_disconnected_clients(void)
+{
+    struct get_disconnect_reason_params params;
+    struct audio_session *session;
+    struct audio_client *client;
+
+    LIST_FOR_EACH_ENTRY(session, &sessions, struct audio_session, entry) {
+        LIST_FOR_EACH_ENTRY(client, &session->clients, struct audio_client, entry) {
+            if (!client->endpoint_claim)
+                continue;
+            params.stream = client->stream;
+            params.result = E_NOTIMPL;
+            wine_unix_call(get_disconnect_reason, &params);
+            if (params.result == S_OK)
+                unclaim_endpoint(client);
+        }
+    }
+}
+
 /* Device update thread.  Each registration is told once, with no lock held, so
  * the callback may release the client or query the session. */
 void notify_session_disconnects(void)
