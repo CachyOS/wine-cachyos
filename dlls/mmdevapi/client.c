@@ -143,12 +143,13 @@ static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_de
            (fmtex->dwChannelMask == 0 || fmtex->dwChannelMask & SPEAKER_RESERVED))
             return AUDCLNT_E_UNSUPPORTED_FORMAT;
         else {
-            if (*period == 0)
+            if (*period == 0) {
+                if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
+                    return AUDCLNT_E_BUFFER_SIZE_ERROR;
                 *period = def_period;
-            if (*period < min_period || *period > 5000000)
+            }
+            if (*period < min_period || *period > 50000000)
                 return AUDCLNT_E_INVALID_DEVICE_PERIOD;
-            else if (*duration > 20000000) /* The smaller the period, the lower this limit. */
-                return AUDCLNT_E_BUFFER_SIZE_ERROR;
             else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
                 if (*duration != *period)
                     return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
@@ -156,7 +157,9 @@ static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_de
                 FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
 
                 return AUDCLNT_E_DEVICE_IN_USE;
-            } else if (*duration < 8 * *period)
+            } else if (*duration > max(*period, 20000000)) /* Windows allows less for small periods. */
+                return AUDCLNT_E_BUFFER_SIZE_ERROR;
+            else if (*duration < 8 * *period)
                 *duration = 8 * *period; /* May grow above 2s. */
         }
     }
@@ -465,6 +468,13 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
                   AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
                   AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM)) {
         FIXME("Unknown flags: %08lx\n", flags);
+        return mode == AUDCLNT_SHAREMODE_EXCLUSIVE ? AUDCLNT_E_INVALID_STREAM_FLAG : E_INVALIDARG;
+    }
+    if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+        (flags & (AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
+                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM))) {
+        if ((flags & AUDCLNT_STREAMFLAGS_LOOPBACK) && client->dataflow != eRender)
+            return AUDCLNT_E_WRONG_ENDPOINT_TYPE;
         return E_INVALIDARG;
     }
     if (flags & AUDCLNT_STREAMFLAGS_CROSSPROCESS)

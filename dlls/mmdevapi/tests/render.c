@@ -703,7 +703,6 @@ static void test_formats(AUDCLNT_SHAREMODE mode, BOOL extensible)
                     ok(hr == expected, "Initialize(shared,  %s%lux%2ux%u, AUTOCONVERTPCM) returns %08lx\n",
                             format_chr, fmt.Format.nSamplesPerSec, fmt.Format.wBitsPerSample, fmt.Format.nChannels, hr);
                 } else {
-                    todo_wine_if(hr != E_INVALIDARG)
                     ok(hr == E_INVALIDARG, "Initialize(exclus.,  %s%lux%2ux%u, AUTOCONVERTPCM) returns %08lx\n",
                             format_chr, fmt.Format.nSamplesPerSec, fmt.Format.wBitsPerSample, fmt.Format.nChannels, hr);
                 }
@@ -1625,6 +1624,76 @@ static void test_clock(int share)
     IAudioClock_Release(acl);
     IAudioRenderClient_Release(arc);
     IAudioClient_Release(ac);
+}
+
+static void test_exclusive_init(void)
+{
+    static const struct
+    {
+        DWORD flags;
+        REFERENCE_TIME duration, period;
+        HRESULT hr;
+    }
+    tests[] =
+    {
+        { AUDCLNT_STREAMFLAGS_LOOPBACK, 1000000, 100000, E_INVALIDARG },
+        { AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 1000000, 100000, E_INVALIDARG },
+        { AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 100000, E_INVALIDARG },
+        { 0x1, 1000000, 100000, AUDCLNT_E_INVALID_STREAM_FLAG },
+        { 0x800000, 1000000, 100000, AUDCLNT_E_INVALID_STREAM_FLAG },
+        { 0, 1000000, 1, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { 0, 1000000, 50000001, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, AUDCLNT_E_BUFFER_SIZE_ERROR },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 100000, 0, AUDCLNT_E_BUFFER_SIZE_ERROR },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 100000, AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 200000, 100000,
+          AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 100000, 200000,
+          AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 1, 1, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 50000001, 50000001, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { 0, 0, 0, S_OK },
+        { AUDCLNT_STREAMFLAGS_RATEADJUST, 1000000, 100000, S_OK },
+        { 0, 10000000, 10000000, S_OK },
+        { 0, 50000000, 50000000, S_OK },
+    };
+    REFERENCE_TIME min_period;
+    WAVEFORMATEX *pwfx;
+    IAudioClient *ac;
+    unsigned int i;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+
+    hr = IAudioClient_GetDevicePeriod(ac, NULL, &min_period);
+    ok(hr == S_OK, "GetDevicePeriod failed: %08lx\n", hr);
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, min_period - 1,
+                                 pwfx, NULL);
+    ok(hr == AUDCLNT_E_INVALID_DEVICE_PERIOD, "Initialize returns %08lx\n", hr);
+    IAudioClient_Release(ac);
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("%u", i);
+        hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+        ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+        hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, tests[i].flags,
+                                     tests[i].duration, tests[i].period, pwfx, NULL);
+        ok(hr == (tests[i].hr == S_OK ? hexcl : tests[i].hr), "Initialize returns %08lx\n", hr);
+        IAudioClient_Release(ac);
+        winetest_pop_context();
+    }
+
+    CoTaskMemFree(pwfx);
 }
 
 static void test_session(void)
@@ -2911,6 +2980,7 @@ START_TEST(render)
     test_padding();
     test_clock(1);
     test_clock(0);
+    test_exclusive_init();
     test_session();
     test_streamvolume();
     test_channelvolume();
