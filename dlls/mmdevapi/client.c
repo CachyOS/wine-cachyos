@@ -117,8 +117,7 @@ static HRESULT get_periods(struct audio_client *client,
 
 static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_def_period,
                              REFERENCE_TIME *duration, REFERENCE_TIME *period,
-                             const AUDCLNT_SHAREMODE mode, const DWORD flags,
-                             const WAVEFORMATEX *fmt)
+                             const AUDCLNT_SHAREMODE mode, const DWORD flags)
 {
     REFERENCE_TIME def_period, min_period;
     HRESULT hr;
@@ -138,30 +137,24 @@ static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_de
         if (*duration < 3 * *period)
             *duration = 3 * *period;
     } else {
-        const WAVEFORMATEXTENSIBLE *fmtex = (WAVEFORMATEXTENSIBLE *)fmt;
-        if (fmtex->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-           (fmtex->dwChannelMask == 0 || fmtex->dwChannelMask & SPEAKER_RESERVED))
-            return AUDCLNT_E_UNSUPPORTED_FORMAT;
-        else {
-            if (*period == 0) {
-                if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
-                    return AUDCLNT_E_BUFFER_SIZE_ERROR;
-                *period = def_period;
-            }
-            if (*period < min_period || *period > 50000000)
-                return AUDCLNT_E_INVALID_DEVICE_PERIOD;
-            else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
-                if (*duration != *period)
-                    return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
-
-                FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
-
-                return AUDCLNT_E_DEVICE_IN_USE;
-            } else if (*duration > max(*period, 20000000)) /* Windows allows less for small periods. */
+        if (*period == 0) {
+            if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
                 return AUDCLNT_E_BUFFER_SIZE_ERROR;
-            else if (*duration < 8 * *period)
-                *duration = 8 * *period; /* May grow above 2s. */
+            *period = def_period;
         }
+        if (*period < min_period || *period > 50000000)
+            return AUDCLNT_E_INVALID_DEVICE_PERIOD;
+        else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
+            if (*duration != *period)
+                return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
+
+            FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
+
+            return AUDCLNT_E_DEVICE_IN_USE;
+        } else if (*duration > max(*period, 20000000)) /* Windows allows less for small periods. */
+            return AUDCLNT_E_BUFFER_SIZE_ERROR;
+        else if (*duration < 8 * *period)
+            *duration = 8 * *period; /* May grow above 2s. */
     }
 
     TRACE("Adjusted duration %lu and period %lu\n", (ULONG)*duration, (ULONG)*period);
@@ -349,11 +342,11 @@ static HRESULT validate_wfx(const WAVEFORMATEX *fmt, AUDCLNT_SHAREMODE share_mod
                 fmt->cbSize != sizeof(WAVEFORMATEXTENSIBLE)) ||
                 fmt->nBlockAlign != fmt->wBitsPerSample / 8 * fmt->nChannels ||
                 fmtx->Samples.wValidBitsPerSample > fmt->wBitsPerSample ||
-                fmt->nAvgBytesPerSec != fmt->nBlockAlign * fmt->nSamplesPerSec) {
+                (!exclusive && fmt->nAvgBytesPerSec != fmt->nBlockAlign * fmt->nSamplesPerSec)) {
                 ret = E_INVALIDARG;
             }
 
-            if (exclusive) {
+            if (exclusive && fmtx->dwChannelMask) {
                 UINT32 mask = 0, i, channels = 0;
 
                 if (!(fmtx->dwChannelMask & (SPEAKER_ALL | SPEAKER_RESERVED))) {
@@ -528,7 +521,7 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
         client->dataflow = eCapture;
     }
 
-    if (FAILED(params.result = adjust_timing(client, force_def_period, &duration, &period, mode, flags, fmt))) {
+    if (FAILED(params.result = adjust_timing(client, force_def_period, &duration, &period, mode, flags))) {
         sessions_unlock();
         return params.result;
     }

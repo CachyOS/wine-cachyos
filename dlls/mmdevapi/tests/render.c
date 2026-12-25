@@ -1657,6 +1657,7 @@ static void test_exclusive_init(void)
         { 0, 10000000, 10000000, S_OK },
         { 0, 50000000, 50000000, S_OK },
     };
+    WAVEFORMATEXTENSIBLE fmtex = {{0}};
     REFERENCE_TIME min_period;
     WAVEFORMATEX *pwfx;
     IAudioClient *ac;
@@ -1692,6 +1693,26 @@ static void test_exclusive_init(void)
         IAudioClient_Release(ac);
         winetest_pop_context();
     }
+
+    fmtex.Format = *pwfx;
+    fmtex.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    fmtex.Format.cbSize = sizeof(fmtex) - sizeof(fmtex.Format);
+    fmtex.Samples.wValidBitsPerSample = 16;
+    fmtex.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_IsFormatSupported(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, &fmtex.Format, NULL);
+    ok(hr == hexcl, "IsFormatSupported with a zero channel mask returns %08lx\n", hr);
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 100000,
+                                 &fmtex.Format, NULL);
+    ok(hr == hexcl, "Initialize with a zero channel mask returns %08lx\n", hr);
+
+    fmtex.dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    fmtex.Format.nAvgBytesPerSec = 1;
+    hr = IAudioClient_IsFormatSupported(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, &fmtex.Format, NULL);
+    ok(hr == hexcl, "IsFormatSupported with a wrong byte rate returns %08lx\n", hr);
+    IAudioClient_Release(ac);
 
     CoTaskMemFree(pwfx);
 }
