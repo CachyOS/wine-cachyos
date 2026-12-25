@@ -3824,6 +3824,14 @@ static NTSTATUS pipewire_create_stream(void *args)
         return STATUS_SUCCESS;
     }
 
+    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+        (params->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK))
+    {
+        FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
+        params->result = AUDCLNT_E_DEVICE_IN_USE;
+        return STATUS_SUCCESS;
+    }
+
     /* Outside the loop lock, so the two locks never nest. */
     if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
         FAILED(params->result = check_exclusive_format(params->flow, params->device, params->fmt)))
