@@ -249,6 +249,26 @@ enum pw_device_bus
     PW_BUS_USB,
 };
 
+struct node_formats
+{
+    uint32_t channels;
+    UINT mask;              /* 0: a channel has no WASAPI speaker position */
+    UINT pcm_bits;          /* widest integer samples that pass without loss */
+    BOOL ieee_float;
+    uint32_t min_rate, max_rate;
+    uint32_t rates[16];     /* replaces the range unless n_rates is 0 */
+    uint32_t n_rates;
+};
+
+static const struct node_formats any_formats =
+{
+    .channels = 2,
+    .mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT,
+    .pcm_bits = 32,
+    .ieee_float = TRUE,
+    .max_rate = UINT32_MAX,
+};
+
 struct pw_phys_device
 {
     struct list entry;
@@ -257,6 +277,7 @@ struct pw_phys_device
     UINT channel_mask;
     REFERENCE_TIME min_period, def_period;
     WAVEFORMATEXTENSIBLE fmt;
+    struct node_formats formats;
     /* Indices must be unique across both directions and the defaults:
      * bus-less endpoints are identified only by their index. */
     enum pw_device_bus bus;
@@ -789,6 +810,7 @@ static void build_format(WAVEFORMATEXTENSIBLE *fmt, uint32_t rate, uint32_t chan
 static struct pw_phys_device *add_device(struct list *list, const char *pw_name, WCHAR *display,
                                          EndpointFormFactor form, uint32_t rate,
                                          uint32_t channels, UINT mask,
+                                         const struct node_formats *formats,
                                          REFERENCE_TIME def_period, REFERENCE_TIME min_period)
 {
     size_t len = strlen(pw_name);
@@ -805,12 +827,18 @@ static struct pw_phys_device *add_device(struct list *list, const char *pw_name,
     dev->form = form;
     build_format(&dev->fmt, rate, channels, mask);
     dev->channel_mask = dev->fmt.dwChannelMask;
+    dev->formats = *formats;
+    dev->formats.channels = channels;
+    dev->formats.mask = popcount(mask) == channels ? mask : 0;
     dev->def_period = def_period;
     dev->min_period = min_period;
     memcpy(dev->pw_name, pw_name, len + 1);
     list_add_tail(list, &dev->entry);
     TRACE("%s (%s) channels=%u mask=%#x\n", debugstr_w(dev->display), pw_name,
           dev->fmt.Format.nChannels, dev->channel_mask);
+    TRACE("node channels=%u mask=%#x pcm_bits=%u float=%d rates=%u-%u (%u listed)\n",
+          dev->formats.channels, dev->formats.mask, dev->formats.pcm_bits, dev->formats.ieee_float,
+          dev->formats.min_rate, dev->formats.max_rate, dev->formats.n_rates);
     return dev;
 }
 
@@ -1441,6 +1469,7 @@ struct probe_node
     uint32_t channels;
     uint32_t position[SPA_AUDIO_MAX_CHANNELS];
     int have_format;
+    struct node_formats formats;
     uint32_t device_id;    /* parent device.id, or SPA_ID_INVALID */
     enum pw_device_bus bus;
     enum probe_form form;
@@ -1494,13 +1523,92 @@ struct probe
     BOOL truncated;        /* a global was dropped by PROBE_MAX_GLOBALS */
 };
 
+static const uint32_t *get_prop_values(const struct spa_pod *param, uint32_t key, uint32_t type,
+                                       uint32_t *count, uint32_t *choice)
+{
+    const struct spa_pod_prop *prop;
+    const struct spa_pod *pod;
+
+    if (!(prop = spa_pod_find_prop(param, NULL, key)))
+        return NULL;
+    pod = spa_pod_get_values(&prop->value, count, choice);
+    if (pod->type != type || pod->size != sizeof(uint32_t))
+        return NULL;
+    return SPA_POD_BODY_CONST(pod);
+}
+
+static void parse_node_formats(const struct spa_pod *param, struct node_formats *formats)
+{
+    const uint32_t *values;
+    uint32_t i, count, choice;
+
+    *formats = any_formats;
+    if ((values = get_prop_values(param, SPA_FORMAT_AUDIO_format, SPA_TYPE_Id, &count, &choice)))
+    {
+        UINT pcm_bits = 0, float_bits = 0;
+        BOOL dsp = FALSE;
+
+        for (i = 0; i < count; i++)
+        {
+            switch (values[i])
+            {
+            case SPA_AUDIO_FORMAT_S8: case SPA_AUDIO_FORMAT_S8P:
+            case SPA_AUDIO_FORMAT_U8: case SPA_AUDIO_FORMAT_U8P:
+                pcm_bits = max(pcm_bits, 8);
+                break;
+            case SPA_AUDIO_FORMAT_S16_LE: case SPA_AUDIO_FORMAT_S16_BE: case SPA_AUDIO_FORMAT_S16P:
+                pcm_bits = max(pcm_bits, 16);
+                break;
+            case SPA_AUDIO_FORMAT_S24_LE: case SPA_AUDIO_FORMAT_S24_BE: case SPA_AUDIO_FORMAT_S24P:
+            case SPA_AUDIO_FORMAT_S24_32_LE: case SPA_AUDIO_FORMAT_S24_32_BE:
+            case SPA_AUDIO_FORMAT_S24_32P:
+                pcm_bits = max(pcm_bits, 24);
+                break;
+            case SPA_AUDIO_FORMAT_S32_LE: case SPA_AUDIO_FORMAT_S32_BE: case SPA_AUDIO_FORMAT_S32P:
+                pcm_bits = 32;
+                break;
+            case SPA_AUDIO_FORMAT_F32P:
+                dsp = TRUE;
+                /* fall through */
+            case SPA_AUDIO_FORMAT_F32_LE: case SPA_AUDIO_FORMAT_F32_BE:
+                float_bits = max(float_bits, 24);
+                break;
+            case SPA_AUDIO_FORMAT_F64_LE: case SPA_AUDIO_FORMAT_F64_BE: case SPA_AUDIO_FORMAT_F64P:
+                float_bits = 32;
+                break;
+            }
+        }
+        /* Only the graph's own format means a virtual node.  Its configured rate limits nothing. */
+        if (dsp && !pcm_bits)
+            return;
+        formats->pcm_bits = max(pcm_bits, float_bits);
+        formats->ieee_float = float_bits != 0;
+    }
+    if ((values = get_prop_values(param, SPA_FORMAT_AUDIO_rate, SPA_TYPE_Int, &count, &choice)))
+    {
+        if ((choice == SPA_CHOICE_Range || choice == SPA_CHOICE_Step) && count >= 3)
+        {
+            formats->min_rate = values[1];
+            formats->max_rate = values[2];
+        }
+        else
+        {
+            formats->n_rates = min(count, ARRAY_SIZE(formats->rates));
+            memcpy(formats->rates, values, formats->n_rates * sizeof(*values));
+        }
+    }
+}
+
 static void on_probe_node_param(void *data, int seq, uint32_t id, uint32_t index,
                                 uint32_t next, const struct spa_pod *param)
 {
     struct probe_node *pn = data;
     struct spa_audio_info_raw info;
+    uint32_t type, subtype;
 
     if (!param || id != SPA_PARAM_EnumFormat)
+        return;
+    if (spa_format_parse(param, &type, &subtype) < 0 || subtype != SPA_MEDIA_SUBTYPE_raw)
         return;
     spa_zero(info);
     if (spa_format_audio_raw_parse(param, &info) < 0)
@@ -1512,6 +1620,7 @@ static void on_probe_node_param(void *data, int seq, uint32_t id, uint32_t index
     {
         pn->channels = info.channels;
         memcpy(pn->position, info.position, sizeof(info.position));
+        parse_node_formats(param, &pn->formats);
         pn->have_format = 1;
     }
 }
@@ -1934,12 +2043,14 @@ static void add_default_device(struct list *list, EndpointFormFactor form, const
     {
         def->fmt = def_src->fmt;
         def->channel_mask = def_src->channel_mask;
+        def->formats = def_src->formats;
         def->form = def_src->form;
     }
     else
     {
         build_format(&def->fmt, rate, 2, SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
         def->channel_mask = def->fmt.dwChannelMask;
+        def->formats = any_formats;
     }
     list_add_head(list, &def->entry);
 }
@@ -2155,11 +2266,12 @@ static void build_device_cache(struct probe *p)
         uint32_t channels = pn->have_format ? pn->channels : 2;
         UINT mask = pn->have_format ? positions_to_mask(pn->position, pn->channels)
                                     : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+        const struct node_formats *formats = pn->have_format ? &pn->formats : &any_formats;
         struct pw_phys_device *dev;
         WCHAR *name = utf8_to_wstr_capped(pn->display, pn->nick, pn->node_name);
 
         dev = add_device(list, pn->node_name, name, form, rate, channels, mask,
-                         def_period, min_period);
+                         formats, def_period, min_period);
         fill_device_path_info(dev, p, pn, index++);
 
         /* PipeWire has no monitor nodes: add a LineLevel capture endpoint per
@@ -2172,7 +2284,7 @@ static void build_device_cache(struct probe *p)
             {
                 struct pw_phys_device *md = add_device(&g_capture_devices, pn->node_name, mon,
                                                        LineLevel, rate, channels, mask,
-                                                       def_period, min_period);
+                                                       formats, def_period, min_period);
                 fill_device_path_info(md, p, pn, index++);
             }
         }
