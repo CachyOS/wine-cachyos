@@ -2549,6 +2549,18 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         { 640,  480},
         /* 16:9 */
         { 960,  540},
+        /* 16:10 */
+        { 768,  480},
+    };
+    static SIZE compat_sizes[] =
+    {
+        /* 4:3 */
+        { 800,  600},
+        {1024,  768},
+        /* 16:9 */
+        {1280,  720},
+        /* 16:10 */
+        {1280,  800},
     };
     static SIZE default_sizes[] =
     {
@@ -2611,6 +2623,12 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
     {
         memcpy( sizes + count, lowres_sizes, ARRAY_SIZE(lowres_sizes) * sizeof(*sizes) );
         count += ARRAY_SIZE(lowres_sizes);
+    }
+    for (i = 0; i < ARRAY_SIZE(compat_sizes); i++)
+    {
+        if (compat_sizes[i].cx > max_size.cx || compat_sizes[i].cy > max_size.cy) continue;
+        if ((compat_sizes[i].cx < 800 || compat_sizes[i].cy < 600) && !enable_lowres) continue;
+        count += add_screen_size( sizes, count, compat_sizes[i] );
     }
 
     for (i = 0; is_fsr && !is_limited && i < ARRAY_SIZE(fsr_factors); i++)
