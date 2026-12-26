@@ -2351,18 +2351,13 @@ static struct fs_hack_upscaler_options upscaler_options =
     .type = FS_HACK_UPSCALER_BLIT,
     .sharpness = 2,
     .fp16 = TRUE,
+    .nearest = FALSE,
+    .integer = FALSE,
     .forced = FALSE,
     .mode = -1,
     .custom = FALSE,
     .custom_size = { .cx = 0, .cy = 0 },
 };
-
-/* WINE_FULLSCREEN_UPSCALER_* variables win over the older WINE_FULLSCREEN_FSR_* ones */
-static const char *get_upscaler_env( const char *name, const char *fsr_name )
-{
-    const char *e = getenv( name );
-    return e ? e : getenv( fsr_name );
-}
 
 /* a WIDTHxHEIGHT value sets a custom size */
 static BOOL set_upscaler_size( struct fs_hack_upscaler_options *options, const char *value )
@@ -2382,68 +2377,152 @@ static BOOL set_upscaler_size( struct fs_hack_upscaler_options *options, const c
     return TRUE;
 }
 
-/* the mode values index fsr_factors, an empty or 0 value sets no mode */
-static void set_upscaler_preset( struct fs_hack_upscaler_options *options, const char *value )
+/* the mode values index fsr_factors */
+static BOOL set_upscaler_preset( struct fs_hack_upscaler_options *options, const char *value )
 {
-    if (!*value || *value == '0') return;
     if (!strcasecmp( value, "ultra" )) options->mode = 3;
     else if (!strcasecmp( value, "quality" )) options->mode = 2;
     else if (!strcasecmp( value, "balanced" )) options->mode = 1;
     else if (!strcasecmp( value, "performance" )) options->mode = 0;
-    /* if the user mistyped the mode, use balanced */
-    else options->mode = 1;
+    else return FALSE;
+    return TRUE;
+}
+
+static BOOL get_upscaler_bool( const char *value, BOOL *ret )
+{
+    if (!strcmp( value, "0" )) *ret = FALSE;
+    else if (!strcmp( value, "1" )) *ret = TRUE;
+    else return FALSE;
+    return TRUE;
+}
+
+static BOOL get_upscaler_sharpness( const char *value, int *ret )
+{
+    static const long min_sharpness = 0, max_sharpness = 20;
+    char *end;
+    long sharpness = strtol( value, &end, 10 );
+
+    if (end == value || *end || sharpness < min_sharpness || sharpness > max_sharpness) return FALSE;
+    *ret = sharpness;
+    return TRUE;
+}
+
+enum upscaler_key
+{
+    UPSCALER_KEY_UPSCALER,
+    UPSCALER_KEY_MODE,
+    UPSCALER_KEY_SHARPNESS,
+    UPSCALER_KEY_INTEGER,
+    UPSCALER_KEY_FP16,
+    UPSCALER_KEY_FORCED,
+    UPSCALER_KEY_COUNT,
+};
+
+static const char *upscaler_names[] =
+{
+    [FS_HACK_UPSCALER_BLIT] = "bilinear",
+    [FS_HACK_UPSCALER_FSR] = "fsr",
+    [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
+    [FS_HACK_UPSCALER_NIS] = "nis",
+    [FS_HACK_UPSCALER_SGSR] = "sgsr",
+};
+
+static BOOL set_upscaler_option( struct fs_hack_upscaler_options *options, enum upscaler_key key, const char *value )
+{
+    UINT i;
+
+    switch (key)
+    {
+    case UPSCALER_KEY_UPSCALER:
+        if (!strcasecmp( value, "nearest" ))
+        {
+            options->nearest = TRUE;
+            return TRUE;
+        }
+        for (i = 0; i < ARRAY_SIZE(upscaler_names); i++)
+        {
+            if (strcasecmp( value, upscaler_names[i] )) continue;
+            options->type = i;
+            return TRUE;
+        }
+        return FALSE;
+    case UPSCALER_KEY_MODE:
+        return set_upscaler_size( options, value ) || set_upscaler_preset( options, value );
+    case UPSCALER_KEY_SHARPNESS:
+        return get_upscaler_sharpness( value, &options->sharpness );
+    case UPSCALER_KEY_INTEGER:
+        return get_upscaler_bool( value, &options->integer );
+    case UPSCALER_KEY_FP16:
+        return get_upscaler_bool( value, &options->fp16 );
+    case UPSCALER_KEY_FORCED:
+        return get_upscaler_bool( value, &options->forced );
+    case UPSCALER_KEY_COUNT:
+        break;
+    }
+    return FALSE;
+}
+
+static void parse_upscaler_entry( struct fs_hack_upscaler_options *options, char *entry, BOOL *seen )
+{
+    static const char *keys[] =
+    {
+        [UPSCALER_KEY_UPSCALER] = "upscaler",
+        [UPSCALER_KEY_MODE] = "mode",
+        [UPSCALER_KEY_SHARPNESS] = "sharpness",
+        [UPSCALER_KEY_INTEGER] = "integer",
+        [UPSCALER_KEY_FP16] = "fp16",
+        [UPSCALER_KEY_FORCED] = "forced",
+    };
+    char *value = strchr( entry, '=' );
+    UINT key;
+
+    if (!value)
+    {
+        WARN( "upscaler option %s has no value, ignoring it\n", debugstr_a(entry) );
+        return;
+    }
+    *value++ = 0;
+
+    for (key = 0; key < ARRAY_SIZE(keys); key++) if (!strcasecmp( entry, keys[key] )) break;
+    if (key == ARRAY_SIZE(keys))
+        WARN( "unknown upscaler option %s, ignoring it\n", debugstr_a(entry) );
+    else if (seen[key])
+        WARN( "upscaler option %s is set more than once, ignoring %s\n", keys[key], debugstr_a(value) );
+    else if (!set_upscaler_option( options, key, value ))
+        WARN( "invalid value %s for upscaler option %s, ignoring it\n", debugstr_a(value), keys[key] );
+    if (key < ARRAY_SIZE(keys)) seen[key] = TRUE;
 }
 
 static void init_upscaler_options(void)
 {
-    static const char *names[] =
-    {
-        [FS_HACK_UPSCALER_BLIT] = "blit",
-        [FS_HACK_UPSCALER_FSR] = "fsr",
-        [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
-    };
     struct fs_hack_upscaler_options *options = &upscaler_options;
-    UINT i;
-    const char *e;
+    BOOL seen[UPSCALER_KEY_COUNT] = {0};
+    const char *e, *end;
+    char entry[64];
+    size_t len;
 
     if (options->initialized) return;
 
     if ( !enable_fullscreen_hack() ) goto upscaler_options_exit;
 
-    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
+    /* WINE_FULLSCREEN_UPSCALER takes key=value options separated by ; in any order */
+    for (e = getenv( "WINE_FULLSCREEN_UPSCALER" ); e && *e; e = *end ? end + 1 : end)
     {
-        for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcasecmp( e, names[i] )) break;
-        if (i < ARRAY_SIZE(names)) options->type = i;
-        else WARN( "unknown upscaler %s, using blit\n", debugstr_a(e) );
-    }
-    /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
-    else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
-        options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
-    else goto upscaler_options_exit;
-
-    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_FORCED" ))) options->forced = !!strcmp( e, "0" );
-
-    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
-        options->sharpness = atoi( e );
-
-    /* half precision shaders are used when the device supports them, unless set to 0 */
-    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
-        options->fp16 = !!strcmp( e, "0" );
-
-    /* WINE_FULLSCREEN_UPSCALER_MODE takes a size or a mode, and wins over both older variables */
-    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_MODE" )))
-    {
-        if (!set_upscaler_size( options, e )) set_upscaler_preset( options, e );
-    }
-    else
-    {
-        if ((e = getenv( "WINE_FULLSCREEN_FSR_MODE" ))) set_upscaler_preset( options, e );
-        if ((e = getenv( "WINE_FULLSCREEN_FSR_CUSTOM_MODE" ))) set_upscaler_size( options, e );
+        if (!(end = strchr( e, ';' ))) end = e + strlen( e );
+        if (!(len = end - e)) continue;
+        if (len >= sizeof(entry))
+        {
+            WARN( "upscaler option %s is too long, ignoring it\n", debugstr_an(e, len) );
+            continue;
+        }
+        memcpy( entry, e, len );
+        entry[len] = 0;
+        parse_upscaler_entry( options, entry, seen );
     }
 
 upscaler_options_exit:
-    WARN( "upscaler: %s, forced: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
-          names[options->type],
+    WARN( "upscaler: %s, integer: %s, forced: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
+          options->nearest ? "nearest" : upscaler_names[options->type], options->integer ? "TRUE" : "FALSE",
           options->forced ? "TRUE" : "FALSE", options->sharpness,
           options->fp16 ? "TRUE" : "FALSE", options->mode,
           options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
@@ -2912,6 +2991,23 @@ static void monitor_virt_to_raw_ratio( struct monitor *monitor, UINT *num, UINT 
         *num = source->physical.dmPelsHeight;
         *den = source->current.dmPelsHeight;
     }
+
+    /* integer scaling keeps whole multiples, the modes larger than the display still fit it */
+    if (fs_hack_get_upscaler_options()->integer && *den && *num >= *den)
+    {
+        *num /= *den;
+        *den = 1;
+    }
+}
+
+/* display_lock must be held */
+static UINT monitor_get_integer_scale( struct monitor *monitor )
+{
+    UINT num, den;
+
+    if (!fs_hack_get_upscaler_options()->integer) return 0;
+    monitor_virt_to_raw_ratio( monitor, &num, &den );
+    return den == 1 ? num : 0;
 }
 
 static UINT gcd( UINT a, UINT b )
@@ -2932,10 +3028,15 @@ static UINT gcd( UINT a, UINT b )
 static UINT monitor_get_dpi( struct monitor *monitor, MONITOR_DPI_TYPE type, UINT *dpi_x, UINT *dpi_y )
 {
     struct source *source = monitor->source;
-    UINT dpi, dpi_ret;
+    UINT dpi, dpi_ret, scale;
 
     if (!source || !(dpi = source->dpi)) dpi = system_dpi;
-    if (source && type != MDT_EFFECTIVE_DPI)
+    if (source && type != MDT_EFFECTIVE_DPI && (scale = monitor_get_integer_scale( monitor )))
+    {
+        assert( scale * dpi < 65536 );
+        dpi_ret = *dpi_x = *dpi_y = scale * dpi;
+    }
+    else if (source && type != MDT_EFFECTIVE_DPI)
     {
         UINT num, den, d;
 

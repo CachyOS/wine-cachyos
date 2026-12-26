@@ -34,7 +34,7 @@
 #define WIN32_NO_STATUS
 #include "win32u_private.h"
 #include "ntuser_private.h"
-#include "fshack_upscaler.h"
+#include "fshack2_upscaler.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
 
@@ -156,17 +156,9 @@ static struct surface *surface_from_handle( VkSurfaceKHR handle )
     return CONTAINING_RECORD( obj, struct surface, obj );
 }
 
-/* Return whether integer scaling is on */
-static BOOL fs_hack_is_integer(void)
+static VkFilter fs_hack_get_filter(void)
 {
-    static int is_int = -1;
-    if (is_int < 0)
-    {
-        const char *e = getenv( "WINE_FULLSCREEN_INTEGER_SCALING" );
-        is_int = e && strcmp( e, "0" );
-        TRACE( "is_integer_scaling: %s\n", is_int ? "TRUE" : "FALSE" );
-    }
-    return is_int;
+    return fs_hack_get_upscaler_options()->nearest ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
 }
 
 struct fs_hack_image
@@ -1555,6 +1547,8 @@ static VkResult win32u_vkCreateDevice( VkPhysicalDevice client_physical_device, 
     ALL_VK_DEVICE_FUNCS
 #undef USE_VK_FUNC
 
+    if (fshack_enabled) fs_hack_upscaler_init_device( device );
+
     for (i = 0; i < create_info->queueCreateInfoCount; i++) init_device_queues( device, create_info->pQueueCreateInfos + i, client_device );
     instance->p_vkGetPhysicalDeviceQueueFamilyProperties( physical_device->host.physical_device, &props_count, device->queue_props );
 
@@ -1601,6 +1595,7 @@ static void win32u_vkDestroyDevice( VkDevice client_device, const VkAllocationCa
         free( op );
     }
 
+    fs_hack_upscaler_destroy_device( device );
     device->p_vkDestroyDevice( device->host.device, NULL /* pAllocator */ );
     for (i = 0; i < device->queue_count; i++)
         instance->p_remove_object( instance, &device->queues[i].obj );
@@ -2804,7 +2799,7 @@ static VkResult init_blit_images( struct vulkan_device *device, struct swapchain
     uint32_t i;
 
     samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    samplerInfo.magFilter = samplerInfo.minFilter = fs_hack_is_integer() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    samplerInfo.magFilter = samplerInfo.minFilter = fs_hack_get_filter();
     samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
@@ -3166,7 +3161,7 @@ static VkResult init_upscaler( struct vulkan_device *device, struct swapchain *s
     desc.user_extent = swapchain->extents;
     desc.host_extent = swapchain->host_extents;
     desc.color_space = color_space;
-    desc.filter = fs_hack_is_integer() ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+    desc.filter = fs_hack_get_filter();
     desc.image_count = swapchain->n_images;
     desc.images = images;
 

@@ -28,6 +28,7 @@
 #include "config.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -36,8 +37,8 @@
 #define WIN32_NO_STATUS
 #include "win32u_private.h"
 #include "ntuser_private.h"
-#include "fshack_upscaler.h"
-#include "fsr_spv.h"
+#include "fshack2_upscaler.h"
+#include "fshack2_spv.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(vulkan);
 
@@ -45,6 +46,7 @@ enum
 {
     EASU_GATHER_COUNT = 4,
     MAX_PASS_BARRIERS = 3,
+    COLOR_SPACE_VARIANT_COUNT = 4,
 };
 
 enum color_space_constant_id
@@ -54,10 +56,25 @@ enum color_space_constant_id
 };
 
 static const uint32_t WORKGROUP_TILE_SIZE = 16;
+static const uint32_t NIS_THREAD_GROUP_SIZE = 256;
+static const uint32_t NIS_BLOCK_WIDTH = 32;
+static const uint32_t NIS_SCALE_BLOCK_HEIGHT = 24;
+static const uint32_t NIS_SHARPEN_BLOCK_HEIGHT = 32;
+static const uint32_t NIS_SUPPORT_SIZE = 6;
+static const uint32_t NIS_EDGE_MAP_BORDER = 2;
+static const uint32_t NIS_EDGE_MAP_CHANNELS = 4;
+static const uint32_t NIS_PHASE_COUNT = 64;
+static const uint32_t NIS_FILTER_SIZE = 6;
+static const uint32_t NIS_FILTER_TABLE_COUNT = 2;
 static const float SHARPNESS_UNITS_PER_STOP = 10.0f;
+static const float SHARPNESS_RANGE = 20.0f;
+static const float SGSR_MIN_EDGE_SHARPNESS = 1.0f;
+static const float SGSR_MAX_EDGE_SHARPNESS = 2.0f;
 static const float TEXEL_CENTER = 0.5f;
 static const VkFormat TMP_IMAGE_FORMAT = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
 static const int32_t NO_BASE_PIPELINE = -1;
+static const uint32_t INPUT_SCRGB_VARIANT_BIT = 2;
+static const uint32_t OUTPUT_SCRGB_VARIANT_BIT = 1;
 static const float EASU_GATHER_OFFSETS[EASU_GATHER_COUNT][2] =
 {
     { 1.0f, -1.0f},
@@ -82,6 +99,11 @@ enum upscaler_pass
 {
     FSR_PASS_EASU,
     FSR_PASS_RCAS,
+    NIS_PASS_SCALE,
+    NIS_PASS_SCALE_PQ,
+    NIS_PASS_SHARPEN,
+    NIS_PASS_SHARPEN_PQ,
+    SGSR_PASS_UPSCALE,
     BLIT_PASS_BILINEAR,
     UPSCALER_PASS_COUNT,
 };
@@ -107,6 +129,22 @@ struct rcas_constants
     uint32_t reserved;
     uint32_t last_texel[2];
     uint32_t viewport[4];
+};
+
+struct nis_constants
+{
+    float input_to_output_scale[2];
+    float input_texel_size[2];
+    uint32_t output_size[2];
+    float sharpness;
+};
+
+struct sgsr_constants
+{
+    float viewport_info[4];
+    float output_texel_size[2];
+    uint32_t output_size[2];
+    float edge_sharpness;
 };
 
 struct blit_constants
@@ -139,6 +177,16 @@ struct upscaler_pipeline
 {
     VkPipelineLayout layout;
     VkPipeline pipeline;
+};
+
+struct fs_hack_upscaler_cache
+{
+    pthread_mutex_t mutex;
+    enum fs_hack_upscaler_type type;
+    enum shader_precision precision;
+    VkDescriptorSetLayout descriptor_set_layout;
+    VkPipelineLayout layouts[UPSCALER_PASS_COUNT];
+    VkPipeline pipelines[UPSCALER_PASS_COUNT][COLOR_SPACE_VARIANT_COUNT];
 };
 
 struct upscaler_image
@@ -179,6 +227,8 @@ static BOOL is_upscaler( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_BLIT: return FALSE;
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
+    case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return TRUE;
     }
     return FALSE;
 }
@@ -190,6 +240,8 @@ static BOOL is_native_capable( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_BLIT: return FALSE;
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
+    case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return FALSE;
     }
     return FALSE;
 }
@@ -201,6 +253,8 @@ static BOOL has_fp16_shaders( enum fs_hack_upscaler_type type )
     case FS_HACK_UPSCALER_BLIT: return FALSE;
     case FS_HACK_UPSCALER_FSR: return TRUE;
     case FS_HACK_UPSCALER_FSR_LITE: return TRUE;
+    case FS_HACK_UPSCALER_NIS: return TRUE;
+    case FS_HACK_UPSCALER_SGSR: return TRUE;
     }
     return FALSE;
 }
@@ -258,11 +312,28 @@ static BOOL is_scrgb( VkColorSpaceKHR color_space )
     return color_space == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
 }
 
-static struct color_space_constants make_color_space_constants( const struct fs_hack_upscaler *upscaler,
+static BOOL is_hdr( VkColorSpaceKHR color_space )
+{
+    return color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT || is_scrgb( color_space );
+}
+
+static enum upscaler_pass nis_pass( enum upscaler_scale scale, VkColorSpaceKHR color_space )
+{
+    BOOL hdr = is_hdr( color_space );
+
+    switch (scale)
+    {
+    case UPSCALER_SCALE_NATIVE: return hdr ? NIS_PASS_SHARPEN_PQ : NIS_PASS_SHARPEN;
+    case UPSCALER_SCALE_UP: return hdr ? NIS_PASS_SCALE_PQ : NIS_PASS_SCALE;
+    }
+    return NIS_PASS_SCALE;
+}
+
+static struct color_space_constants make_color_space_constants( VkColorSpaceKHR color_space, enum upscaler_scale scale,
                                                                 enum upscaler_pass pass )
 {
-    BOOL scrgb = is_scrgb( upscaler->color_space );
-    BOOL reads_user_image = pass != FSR_PASS_RCAS || upscaler->scale == UPSCALER_SCALE_NATIVE;
+    BOOL scrgb = is_scrgb( color_space );
+    BOOL reads_user_image = pass != FSR_PASS_RCAS || scale == UPSCALER_SCALE_NATIVE;
     BOOL writes_host_image = pass != FSR_PASS_EASU;
 
     return (struct color_space_constants)
@@ -270,6 +341,15 @@ static struct color_space_constants make_color_space_constants( const struct fs_
         .input_is_scrgb = scrgb && reads_user_image,
         .output_is_scrgb = scrgb && writes_host_image,
     };
+}
+
+static uint32_t color_space_variant( struct color_space_constants constants )
+{
+    uint32_t variant = 0;
+
+    if (constants.input_is_scrgb) variant |= INPUT_SCRGB_VARIANT_BIT;
+    if (constants.output_is_scrgb) variant |= OUTPUT_SCRGB_VARIANT_BIT;
+    return variant;
 }
 
 static struct shader_code select_easu_shader( enum fs_hack_upscaler_type type, enum shader_precision precision )
@@ -287,6 +367,9 @@ static struct shader_code select_easu_shader( enum fs_hack_upscaler_type type, e
     case FS_HACK_UPSCALER_FSR_LITE:
         if (fp16) return (struct shader_code){ fsr_easu_lite_fp16_comp_spv, sizeof(fsr_easu_lite_fp16_comp_spv) };
         return (struct shader_code){ fsr_easu_lite_comp_spv, sizeof(fsr_easu_lite_comp_spv) };
+    case FS_HACK_UPSCALER_NIS:
+    case FS_HACK_UPSCALER_SGSR:
+        return empty;
     }
     return empty;
 }
@@ -301,14 +384,82 @@ static struct shader_code select_rcas_shader( enum shader_precision precision )
     return (struct shader_code){ fsr_rcas_comp_spv, sizeof(fsr_rcas_comp_spv) };
 }
 
+static struct shader_code select_nis_shader( enum upscaler_pass pass, enum shader_precision precision )
+{
+    static const struct shader_code empty;
+    BOOL fp16 = precision == SHADER_PRECISION_FP16;
+
+    switch (pass)
+    {
+    case NIS_PASS_SCALE:
+        if (fp16) return (struct shader_code){ nis_scale_fp16_comp_spv, sizeof(nis_scale_fp16_comp_spv) };
+        return (struct shader_code){ nis_scale_comp_spv, sizeof(nis_scale_comp_spv) };
+    case NIS_PASS_SCALE_PQ:
+        if (fp16) return (struct shader_code){ nis_scale_pq_fp16_comp_spv, sizeof(nis_scale_pq_fp16_comp_spv) };
+        return (struct shader_code){ nis_scale_pq_comp_spv, sizeof(nis_scale_pq_comp_spv) };
+    case NIS_PASS_SHARPEN:
+        return (struct shader_code){ nis_sharpen_comp_spv, sizeof(nis_sharpen_comp_spv) };
+    case NIS_PASS_SHARPEN_PQ:
+        return (struct shader_code){ nis_sharpen_pq_comp_spv, sizeof(nis_sharpen_pq_comp_spv) };
+    default:
+        return empty;
+    }
+}
+
+static struct shader_code select_sgsr_shader( enum shader_precision precision )
+{
+    switch (precision)
+    {
+    case SHADER_PRECISION_FP32: return (struct shader_code){ sgsr1_comp_spv, sizeof(sgsr1_comp_spv) };
+    case SHADER_PRECISION_FP16: return (struct shader_code){ sgsr1_fp16_comp_spv, sizeof(sgsr1_fp16_comp_spv) };
+    }
+    return (struct shader_code){ sgsr1_comp_spv, sizeof(sgsr1_comp_spv) };
+}
+
 static struct shader_code select_blit_shader(void)
 {
     return (struct shader_code){ bilinear_comp_spv, sizeof(bilinear_comp_spv) };
 }
 
-static uint32_t count_workgroups( uint32_t size )
+static VkExtent2D pass_tile_size( enum upscaler_pass pass )
 {
-    return ((uint64_t)size + WORKGROUP_TILE_SIZE - 1) / WORKGROUP_TILE_SIZE;
+    switch (pass)
+    {
+    case NIS_PASS_SCALE:
+    case NIS_PASS_SCALE_PQ:
+        return (VkExtent2D){ .width = NIS_BLOCK_WIDTH, .height = NIS_SCALE_BLOCK_HEIGHT };
+    case NIS_PASS_SHARPEN:
+    case NIS_PASS_SHARPEN_PQ:
+        return (VkExtent2D){ .width = NIS_BLOCK_WIDTH, .height = NIS_SHARPEN_BLOCK_HEIGHT };
+    default:
+        return (VkExtent2D){ .width = WORKGROUP_TILE_SIZE, .height = WORKGROUP_TILE_SIZE };
+    }
+}
+
+static uint32_t count_workgroups( uint32_t size, uint32_t tile_size )
+{
+    return ((uint64_t)size + tile_size - 1) / tile_size;
+}
+
+static uint32_t nis_shared_memory_size( enum shader_precision precision )
+{
+    uint32_t half_size = precision == SHADER_PRECISION_FP16 ? sizeof(uint16_t) : sizeof(float);
+    uint32_t tile = (NIS_BLOCK_WIDTH + NIS_SUPPORT_SIZE) * (NIS_SCALE_BLOCK_HEIGHT + NIS_SUPPORT_SIZE) * sizeof(float);
+    uint32_t filters = NIS_FILTER_TABLE_COUNT * NIS_PHASE_COUNT * NIS_FILTER_SIZE * half_size;
+    uint32_t edge_map = (NIS_BLOCK_WIDTH + NIS_EDGE_MAP_BORDER) * (NIS_SCALE_BLOCK_HEIGHT + NIS_EDGE_MAP_BORDER) *
+                        NIS_EDGE_MAP_CHANNELS * half_size;
+
+    return tile + filters + edge_map;
+}
+
+static BOOL nis_supported( struct vulkan_physical_device *physical_device, enum shader_precision precision )
+{
+    VkPhysicalDeviceProperties properties;
+
+    physical_device->instance->p_vkGetPhysicalDeviceProperties( physical_device->host.physical_device, &properties );
+    return properties.limits.maxComputeSharedMemorySize >= nis_shared_memory_size( precision ) &&
+           properties.limits.maxComputeWorkGroupInvocations >= NIS_THREAD_GROUP_SIZE &&
+           properties.limits.maxComputeWorkGroupSize[0] >= NIS_THREAD_GROUP_SIZE;
 }
 
 static struct easu_constants make_easu_constants( VkExtent2D user_extent, VkExtent2D host_extent )
@@ -342,6 +493,37 @@ static struct rcas_constants make_rcas_constants( int sharpness, VkExtent2D host
         .reserved = 0,
         .last_texel = { host_extent.width - 1, host_extent.height - 1 },
         .viewport = { 0, 0, host_extent.width, host_extent.height },
+    };
+}
+
+static struct nis_constants make_nis_constants( int sharpness, VkExtent2D user_extent, VkExtent2D host_extent )
+{
+    return (struct nis_constants)
+    {
+        .input_to_output_scale = { user_extent.width * (1.0f / host_extent.width),
+                                   user_extent.height * (1.0f / host_extent.height) },
+        .input_texel_size = { 1.0f / user_extent.width, 1.0f / user_extent.height },
+        .output_size = { host_extent.width, host_extent.height },
+        .sharpness = (SHARPNESS_RANGE - sharpness) / SHARPNESS_RANGE,
+    };
+}
+
+static float make_sgsr_edge_sharpness( int sharpness )
+{
+    float edge_sharpness = SGSR_MAX_EDGE_SHARPNESS -
+                           (SGSR_MAX_EDGE_SHARPNESS - SGSR_MIN_EDGE_SHARPNESS) * sharpness / SHARPNESS_RANGE;
+
+    return fminf( fmaxf( edge_sharpness, SGSR_MIN_EDGE_SHARPNESS ), SGSR_MAX_EDGE_SHARPNESS );
+}
+
+static struct sgsr_constants make_sgsr_constants( int sharpness, VkExtent2D user_extent, VkExtent2D host_extent )
+{
+    return (struct sgsr_constants)
+    {
+        .viewport_info = { 1.0f / user_extent.width, 1.0f / user_extent.height, user_extent.width, user_extent.height },
+        .output_texel_size = { 1.0f / host_extent.width, 1.0f / host_extent.height },
+        .output_size = { host_extent.width, host_extent.height },
+        .edge_sharpness = make_sgsr_edge_sharpness( sharpness ),
     };
 }
 
@@ -433,19 +615,9 @@ static VkResult create_compute_pipeline( struct vulkan_device *device, VkShaderM
     return res;
 }
 
-static VkResult create_pipeline( struct fs_hack_upscaler *upscaler, struct shader_code shader, uint32_t push_size,
-                                 enum upscaler_pass pass )
+static VkResult create_pipeline_layout( struct vulkan_device *device, VkDescriptorSetLayout set_layout,
+                                        uint32_t push_size, VkPipelineLayout *layout )
 {
-    struct vulkan_device *device = upscaler->device;
-    struct upscaler_pipeline *pipeline = &upscaler->pipelines[pass];
-    struct color_space_constants constants = make_color_space_constants( upscaler, pass );
-    VkSpecializationInfo specialization =
-    {
-        .mapEntryCount = ARRAY_SIZE(COLOR_SPACE_CONSTANT_ENTRIES),
-        .pMapEntries = COLOR_SPACE_CONSTANT_ENTRIES,
-        .dataSize = sizeof(constants),
-        .pData = &constants,
-    };
     VkPushConstantRange push_range =
     {
         .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -456,9 +628,29 @@ static VkResult create_pipeline( struct fs_hack_upscaler *upscaler, struct shade
     {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1,
-        .pSetLayouts = &upscaler->descriptor_set_layout,
+        .pSetLayouts = &set_layout,
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_range,
+    };
+    VkResult res;
+
+    if ((res = device->p_vkCreatePipelineLayout( device->host.device, &layout_info, NULL, layout )))
+    {
+        ERR( "vkCreatePipelineLayout: %d\n", res );
+        *layout = VK_NULL_HANDLE;
+    }
+    return res;
+}
+
+static VkResult create_pipeline( struct vulkan_device *device, struct shader_code shader, VkPipelineLayout layout,
+                                 struct color_space_constants constants, VkPipeline *pipeline )
+{
+    VkSpecializationInfo specialization =
+    {
+        .mapEntryCount = ARRAY_SIZE(COLOR_SPACE_CONSTANT_ENTRIES),
+        .pMapEntries = COLOR_SPACE_CONSTANT_ENTRIES,
+        .dataSize = sizeof(constants),
+        .pData = &constants,
     };
     VkShaderModuleCreateInfo module_info =
     {
@@ -469,21 +661,48 @@ static VkResult create_pipeline( struct fs_hack_upscaler *upscaler, struct shade
     VkShaderModule module;
     VkResult res;
 
-    if ((res = device->p_vkCreatePipelineLayout( device->host.device, &layout_info, NULL, &pipeline->layout )))
-    {
-        ERR( "vkCreatePipelineLayout: %d\n", res );
-        return res;
-    }
-
     if ((res = device->p_vkCreateShaderModule( device->host.device, &module_info, NULL, &module )))
     {
         ERR( "vkCreateShaderModule: %d\n", res );
         return res;
     }
 
-    res = create_compute_pipeline( device, module, pipeline->layout, &specialization, &pipeline->pipeline );
+    res = create_compute_pipeline( device, module, layout, &specialization, pipeline );
+    if (res) *pipeline = VK_NULL_HANDLE;
     device->p_vkDestroyShaderModule( device->host.device, module, NULL );
     return res;
+}
+
+static VkResult get_cached_pipeline( struct vulkan_device *device, enum upscaler_pass pass, struct shader_code shader,
+                                     uint32_t push_size, struct color_space_constants constants,
+                                     struct upscaler_pipeline *pipeline )
+{
+    struct fs_hack_upscaler_cache *cache = device->upscaler_cache;
+    uint32_t variant = color_space_variant( constants );
+    VkResult res = VK_SUCCESS;
+
+    if (!cache) return VK_ERROR_INITIALIZATION_FAILED;
+
+    pthread_mutex_lock( &cache->mutex );
+    if (!cache->layouts[pass])
+        res = create_pipeline_layout( device, cache->descriptor_set_layout, push_size, &cache->layouts[pass] );
+    if (!res && !cache->pipelines[pass][variant])
+        res = create_pipeline( device, shader, cache->layouts[pass], constants, &cache->pipelines[pass][variant] );
+    if (!res)
+    {
+        pipeline->layout = cache->layouts[pass];
+        pipeline->pipeline = cache->pipelines[pass][variant];
+    }
+    pthread_mutex_unlock( &cache->mutex );
+    return res;
+}
+
+static VkResult get_pipeline( struct fs_hack_upscaler *upscaler, struct shader_code shader, uint32_t push_size,
+                              enum upscaler_pass pass )
+{
+    struct color_space_constants constants = make_color_space_constants( upscaler->color_space, upscaler->scale, pass );
+
+    return get_cached_pipeline( upscaler->device, pass, shader, push_size, constants, &upscaler->pipelines[pass] );
 }
 
 static void write_descriptor_set( struct vulkan_device *device, VkDescriptorSet set, VkSampler sampler,
@@ -671,7 +890,7 @@ static VkResult create_tmp_images( struct fs_hack_upscaler *upscaler )
     return bind_tmp_images( upscaler );
 }
 
-static VkResult fsr_init_native( struct fs_hack_upscaler *upscaler )
+static VkResult create_user_to_host_sets( struct fs_hack_upscaler *upscaler, enum upscaler_pass pass )
 {
     VkResult res;
     uint32_t i;
@@ -680,7 +899,7 @@ static VkResult fsr_init_native( struct fs_hack_upscaler *upscaler )
     {
         struct upscaler_image *image = &upscaler->images[i];
 
-        if ((res = create_descriptor_set( upscaler, image->user_view, image->host_view, &image->sets[FSR_PASS_RCAS] )))
+        if ((res = create_descriptor_set( upscaler, image->user_view, image->host_view, &image->sets[pass] )))
             return res;
     }
 
@@ -692,8 +911,8 @@ static VkResult fsr_init_upscale( struct fs_hack_upscaler *upscaler )
     VkResult res;
     uint32_t i;
 
-    if ((res = create_pipeline( upscaler, select_easu_shader( upscaler->type, upscaler->precision ),
-                                sizeof(struct easu_constants), FSR_PASS_EASU )))
+    if ((res = get_pipeline( upscaler, select_easu_shader( upscaler->type, upscaler->precision ),
+                             sizeof(struct easu_constants), FSR_PASS_EASU )))
         return res;
     if ((res = create_tmp_images( upscaler ))) return res;
 
@@ -716,13 +935,13 @@ static VkResult fsr_init( struct fs_hack_upscaler *upscaler )
 
     WARN( "Using %s FSR shaders\n", precision_name( upscaler->precision ) );
 
-    if ((res = create_pipeline( upscaler, select_rcas_shader( upscaler->precision ), sizeof(struct rcas_constants),
-                                FSR_PASS_RCAS )))
+    if ((res = get_pipeline( upscaler, select_rcas_shader( upscaler->precision ), sizeof(struct rcas_constants),
+                             FSR_PASS_RCAS )))
         return res;
 
     switch (upscaler->scale)
     {
-    case UPSCALER_SCALE_NATIVE: return fsr_init_native( upscaler );
+    case UPSCALER_SCALE_NATIVE: return create_user_to_host_sets( upscaler, FSR_PASS_RCAS );
     case UPSCALER_SCALE_UP: return fsr_init_upscale( upscaler );
     }
     return VK_ERROR_INITIALIZATION_FAILED;
@@ -731,21 +950,45 @@ static VkResult fsr_init( struct fs_hack_upscaler *upscaler )
 static VkResult blit_init( struct fs_hack_upscaler *upscaler )
 {
     VkResult res;
-    uint32_t i;
 
-    if ((res = create_pipeline( upscaler, select_blit_shader(), sizeof(struct blit_constants), BLIT_PASS_BILINEAR )))
+    if ((res = get_pipeline( upscaler, select_blit_shader(), sizeof(struct blit_constants), BLIT_PASS_BILINEAR )))
         return res;
+    return create_user_to_host_sets( upscaler, BLIT_PASS_BILINEAR );
+}
 
-    for (i = 0; i < upscaler->image_count; ++i)
+static VkResult nis_init( struct fs_hack_upscaler *upscaler )
+{
+    enum upscaler_pass pass = nis_pass( upscaler->scale, upscaler->color_space );
+    VkResult res;
+
+    WARN( "Using %s NIS shaders\n", precision_name( upscaler->precision ) );
+
+    if ((res = get_pipeline( upscaler, select_nis_shader( pass, upscaler->precision ), sizeof(struct nis_constants),
+                             pass )))
+        return res;
+    return create_user_to_host_sets( upscaler, pass );
+}
+
+static VkResult sgsr_init_upscale( struct fs_hack_upscaler *upscaler )
+{
+    VkResult res;
+
+    WARN( "Using %s SGSR shaders\n", precision_name( upscaler->precision ) );
+
+    if ((res = get_pipeline( upscaler, select_sgsr_shader( upscaler->precision ), sizeof(struct sgsr_constants),
+                             SGSR_PASS_UPSCALE )))
+        return res;
+    return create_user_to_host_sets( upscaler, SGSR_PASS_UPSCALE );
+}
+
+static VkResult sgsr_init( struct fs_hack_upscaler *upscaler )
+{
+    switch (upscaler->scale)
     {
-        struct upscaler_image *image = &upscaler->images[i];
-
-        if ((res = create_descriptor_set( upscaler, image->user_view, image->host_view,
-                                          &image->sets[BLIT_PASS_BILINEAR] )))
-            return res;
+    case UPSCALER_SCALE_NATIVE: return blit_init( upscaler );
+    case UPSCALER_SCALE_UP: return sgsr_init_upscale( upscaler );
     }
-
-    return VK_SUCCESS;
+    return VK_ERROR_INITIALIZATION_FAILED;
 }
 
 static VkResult init_upscaler( struct fs_hack_upscaler *upscaler )
@@ -755,6 +998,8 @@ static VkResult init_upscaler( struct fs_hack_upscaler *upscaler )
     case FS_HACK_UPSCALER_BLIT: return blit_init( upscaler );
     case FS_HACK_UPSCALER_FSR: return fsr_init( upscaler );
     case FS_HACK_UPSCALER_FSR_LITE: return fsr_init( upscaler );
+    case FS_HACK_UPSCALER_NIS: return nis_init( upscaler );
+    case FS_HACK_UPSCALER_SGSR: return sgsr_init( upscaler );
     }
     return VK_ERROR_INITIALIZATION_FAILED;
 }
@@ -794,6 +1039,24 @@ static VkResult create_shared_objects( struct fs_hack_upscaler *upscaler, VkFilt
         .poolSizeCount = ARRAY_SIZE(pool_sizes),
         .pPoolSizes = pool_sizes,
     };
+    VkResult res;
+
+    if (!device->upscaler_cache) return VK_ERROR_INITIALIZATION_FAILED;
+    upscaler->descriptor_set_layout = device->upscaler_cache->descriptor_set_layout;
+
+    if ((res = device->p_vkCreateSampler( device->host.device, &sampler_info, NULL, &upscaler->sampler )))
+    {
+        WARN( "vkCreateSampler failed, res=%d\n", res );
+        return res;
+    }
+
+    if ((res = device->p_vkCreateDescriptorPool( device->host.device, &pool_info, NULL, &upscaler->descriptor_pool )))
+        ERR( "vkCreateDescriptorPool: %d\n", res );
+    return res;
+}
+
+static VkResult create_descriptor_set_layout( struct vulkan_device *device, VkDescriptorSetLayout *layout )
+{
     VkDescriptorSetLayoutBinding bindings[] =
     {
         {
@@ -817,22 +1080,48 @@ static VkResult create_shared_objects( struct fs_hack_upscaler *upscaler, VkFilt
     };
     VkResult res;
 
-    if ((res = device->p_vkCreateSampler( device->host.device, &sampler_info, NULL, &upscaler->sampler )))
-    {
-        WARN( "vkCreateSampler failed, res=%d\n", res );
-        return res;
-    }
-
-    if ((res = device->p_vkCreateDescriptorPool( device->host.device, &pool_info, NULL, &upscaler->descriptor_pool )))
-    {
-        ERR( "vkCreateDescriptorPool: %d\n", res );
-        return res;
-    }
-
-    if ((res = device->p_vkCreateDescriptorSetLayout( device->host.device, &layout_info, NULL,
-                                                      &upscaler->descriptor_set_layout )))
+    if ((res = device->p_vkCreateDescriptorSetLayout( device->host.device, &layout_info, NULL, layout )))
         ERR( "vkCreateDescriptorSetLayout: %d\n", res );
     return res;
+}
+
+static VkResult build_default_pipeline( struct vulkan_device *device, enum upscaler_pass pass,
+                                        struct shader_code shader, uint32_t push_size )
+{
+    struct color_space_constants constants = make_color_space_constants( VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                                                                         UPSCALER_SCALE_UP, pass );
+    struct upscaler_pipeline pipeline;
+
+    return get_cached_pipeline( device, pass, shader, push_size, constants, &pipeline );
+}
+
+static void build_default_pipelines( struct vulkan_device *device )
+{
+    struct fs_hack_upscaler_cache *cache = device->upscaler_cache;
+    VkResult res = VK_SUCCESS;
+
+    switch (cache->type)
+    {
+    case FS_HACK_UPSCALER_BLIT:
+        break;
+    case FS_HACK_UPSCALER_FSR:
+    case FS_HACK_UPSCALER_FSR_LITE:
+        if (!(res = build_default_pipeline( device, FSR_PASS_RCAS, select_rcas_shader( cache->precision ),
+                                            sizeof(struct rcas_constants) )))
+            res = build_default_pipeline( device, FSR_PASS_EASU, select_easu_shader( cache->type, cache->precision ),
+                                          sizeof(struct easu_constants) );
+        break;
+    case FS_HACK_UPSCALER_NIS:
+        res = build_default_pipeline( device, NIS_PASS_SCALE, select_nis_shader( NIS_PASS_SCALE, cache->precision ),
+                                      sizeof(struct nis_constants) );
+        break;
+    case FS_HACK_UPSCALER_SGSR:
+        res = build_default_pipeline( device, SGSR_PASS_UPSCALE, select_sgsr_shader( cache->precision ),
+                                      sizeof(struct sgsr_constants) );
+        break;
+    }
+
+    if (res) WARN( "Building the default upscaler pipelines failed\n" );
 }
 
 static void cmd_barriers_kept_unmerged_for_amd_dcc( struct vulkan_device *device, VkCommandBuffer cmd,
@@ -847,12 +1136,13 @@ static void record_pass( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd,
 {
     struct vulkan_device *device = upscaler->device;
     struct upscaler_pipeline *pipeline = &upscaler->pipelines[pass];
+    VkExtent2D tile = pass_tile_size( pass );
 
     device->p_vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline );
     device->p_vkCmdBindDescriptorSets( cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, 1, &set, 0, NULL );
     device->p_vkCmdPushConstants( cmd, pipeline->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push_data );
-    device->p_vkCmdDispatch( cmd, count_workgroups( upscaler->host_extent.width ),
-                             count_workgroups( upscaler->host_extent.height ), 1 );
+    device->p_vkCmdDispatch( cmd, count_workgroups( upscaler->host_extent.width, tile.width ),
+                             count_workgroups( upscaler->host_extent.height, tile.height ), 1 );
 }
 
 static void record_rcas_pass( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
@@ -901,11 +1191,37 @@ static void fsr_record_native( struct fs_hack_upscaler *upscaler, VkCommandBuffe
     record_user_to_host( upscaler, cmd, image, FSR_PASS_RCAS, sizeof(constants), &constants );
 }
 
+static void nis_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
+{
+    struct nis_constants constants = make_nis_constants( upscaler->sharpness, upscaler->user_extent,
+                                                         upscaler->host_extent );
+
+    record_user_to_host( upscaler, cmd, image, nis_pass( upscaler->scale, upscaler->color_space ), sizeof(constants),
+                         &constants );
+}
+
 static void blit_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
 {
     struct blit_constants constants = make_blit_constants( upscaler->host_extent );
 
     record_user_to_host( upscaler, cmd, image, BLIT_PASS_BILINEAR, sizeof(constants), &constants );
+}
+
+static void sgsr_record_upscale( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
+{
+    struct sgsr_constants constants = make_sgsr_constants( upscaler->sharpness, upscaler->user_extent,
+                                                           upscaler->host_extent );
+
+    record_user_to_host( upscaler, cmd, image, SGSR_PASS_UPSCALE, sizeof(constants), &constants );
+}
+
+static void sgsr_record( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
+{
+    switch (upscaler->scale)
+    {
+    case UPSCALER_SCALE_NATIVE: blit_record( upscaler, cmd, image ); break;
+    case UPSCALER_SCALE_UP: sgsr_record_upscale( upscaler, cmd, image ); break;
+    }
 }
 
 static void fsr_record_upscale( struct fs_hack_upscaler *upscaler, VkCommandBuffer cmd, struct upscaler_image *image )
@@ -958,6 +1274,8 @@ static void record_upscaler( struct fs_hack_upscaler *upscaler, VkCommandBuffer 
     case FS_HACK_UPSCALER_BLIT: blit_record( upscaler, cmd, image ); break;
     case FS_HACK_UPSCALER_FSR: fsr_record( upscaler, cmd, image ); break;
     case FS_HACK_UPSCALER_FSR_LITE: fsr_record( upscaler, cmd, image ); break;
+    case FS_HACK_UPSCALER_NIS: nis_record( upscaler, cmd, image ); break;
+    case FS_HACK_UPSCALER_SGSR: sgsr_record( upscaler, cmd, image ); break;
     }
 }
 
@@ -1028,6 +1346,21 @@ BOOL fs_hack_upscaler_fp16( struct vulkan_physical_device *physical_device )
     return float16_int8.shaderFloat16 && features.features.shaderInt16;
 }
 
+static enum fs_hack_upscaler_type get_upscaler_type( struct vulkan_device *device, VkExtent2D user_extent,
+                                                     VkExtent2D host_extent )
+{
+    enum fs_hack_upscaler_type type = device->upscaler_cache ? device->upscaler_cache->type
+                                                             : fs_hack_get_upscaler_options()->type;
+
+    if (type == FS_HACK_UPSCALER_NIS &&
+        (user_extent.width > host_extent.width || user_extent.height > host_extent.height))
+    {
+        WARN( "NIS does not downscale, using bilinear scaling\n" );
+        return FS_HACK_UPSCALER_BLIT;
+    }
+    return type;
+}
+
 VkResult fs_hack_upscaler_create( struct vulkan_device *device, const struct fs_hack_upscaler_desc *desc,
                                   struct fs_hack_upscaler **ret )
 {
@@ -1048,8 +1381,8 @@ VkResult fs_hack_upscaler_create( struct vulkan_device *device, const struct fs_
     *upscaler = (struct fs_hack_upscaler)
     {
         .device = device,
-        .type = options->type,
-        .precision = fs_hack_upscaler_fp16( device->physical_device ) ? SHADER_PRECISION_FP16 : SHADER_PRECISION_FP32,
+        .type = get_upscaler_type( device, desc->user_extent, desc->host_extent ),
+        .precision = device->upscaler_cache ? device->upscaler_cache->precision : SHADER_PRECISION_FP32,
         .scale = get_scale( desc->user_extent, desc->host_extent ),
         .color_space = desc->color_space,
         .sharpness = options->sharpness,
@@ -1123,16 +1456,66 @@ void fs_hack_upscaler_destroy( struct fs_hack_upscaler *upscaler )
         device->p_vkDestroyImage( device->host.device, upscaler->images[i].tmp_image, NULL );
     }
 
-    for (i = 0; i < UPSCALER_PASS_COUNT; ++i)
-    {
-        device->p_vkDestroyPipeline( device->host.device, upscaler->pipelines[i].pipeline, NULL );
-        device->p_vkDestroyPipelineLayout( device->host.device, upscaler->pipelines[i].layout, NULL );
-    }
-
-    device->p_vkDestroyDescriptorSetLayout( device->host.device, upscaler->descriptor_set_layout, NULL );
     device->p_vkDestroyDescriptorPool( device->host.device, upscaler->descriptor_pool, NULL );
     device->p_vkFreeMemory( device->host.device, upscaler->tmp_memory, NULL );
     device->p_vkDestroySampler( device->host.device, upscaler->sampler, NULL );
     free( upscaler->images );
     free( upscaler );
+}
+
+static enum fs_hack_upscaler_type get_device_upscaler_type( struct vulkan_physical_device *physical_device,
+                                                            enum shader_precision precision )
+{
+    enum fs_hack_upscaler_type type = fs_hack_get_upscaler_options()->type;
+
+    if (type == FS_HACK_UPSCALER_NIS && !nis_supported( physical_device, precision ))
+    {
+        WARN( "The device limits are too low for the NIS shaders, using bilinear scaling\n" );
+        return FS_HACK_UPSCALER_BLIT;
+    }
+    return type;
+}
+
+void fs_hack_upscaler_init_device( struct vulkan_device *device )
+{
+    struct fs_hack_upscaler_cache *cache;
+
+    if (!(cache = calloc( 1, sizeof(*cache) )))
+    {
+        ERR( "Allocating the upscaler cache failed\n" );
+        return;
+    }
+
+    if (create_descriptor_set_layout( device, &cache->descriptor_set_layout ))
+    {
+        free( cache );
+        return;
+    }
+
+    pthread_mutex_init( &cache->mutex, NULL );
+    cache->precision = fs_hack_upscaler_fp16( device->physical_device ) ? SHADER_PRECISION_FP16 : SHADER_PRECISION_FP32;
+    cache->type = get_device_upscaler_type( device->physical_device, cache->precision );
+    device->upscaler_cache = cache;
+
+    if (fs_hack_upscaler_enabled()) build_default_pipelines( device );
+}
+
+void fs_hack_upscaler_destroy_device( struct vulkan_device *device )
+{
+    struct fs_hack_upscaler_cache *cache = device->upscaler_cache;
+    uint32_t pass, variant;
+
+    if (!cache) return;
+
+    for (pass = 0; pass < UPSCALER_PASS_COUNT; ++pass)
+    {
+        for (variant = 0; variant < COLOR_SPACE_VARIANT_COUNT; ++variant)
+            device->p_vkDestroyPipeline( device->host.device, cache->pipelines[pass][variant], NULL );
+        device->p_vkDestroyPipelineLayout( device->host.device, cache->layouts[pass], NULL );
+    }
+
+    device->p_vkDestroyDescriptorSetLayout( device->host.device, cache->descriptor_set_layout, NULL );
+    pthread_mutex_destroy( &cache->mutex );
+    free( cache );
+    device->upscaler_cache = NULL;
 }

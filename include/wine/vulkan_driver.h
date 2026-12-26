@@ -244,6 +244,7 @@ struct vulkan_device
     unsigned int allocated_fence_ops_count;
 
     BOOL low_latency_enabled;
+    struct fs_hack_upscaler_cache *upscaler_cache;
 };
 
 static inline struct vulkan_device *vulkan_device_from_handle( VkDevice handle )

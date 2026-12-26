@@ -85,6 +85,27 @@ struct wgl_context_share
     int                     fbo_drawable_format;
     BOOL                    reserved_textures;       /* internal texture names have been reserved */
     GLuint                  framebuffer_textures[8]; /* internal texture names */
+    GLuint                  upscaler_texture;        /* internal texture name of the upscaler output */
+    GLsizei                 upscaler_width;
+    GLsizei                 upscaler_height;
+};
+
+struct wgl_upscaler
+{
+    GLuint                  easu_program;
+    GLuint                  rcas_program;
+    GLint                   easu_constants;
+    GLint                   rcas_sharpness;
+    GLuint                  nis_scale_program;
+    GLuint                  nis_sharpen_program;
+    GLint                   nis_scale_constants;
+    GLint                   nis_sharpen_constants;
+    GLuint                  sgsr_program;
+    GLint                   sgsr_constants;
+    GLuint                  framebuffer;
+    GLuint                  framebuffer_texture;
+    BOOL                    initialized;
+    BOOL                    failed;
 };
 
 struct wgl_context
@@ -102,11 +123,11 @@ struct wgl_context
     unsigned                has_GL_ATI_fragment_shader : 1;
     unsigned                has_GL_ARB_fragment_program : 1;
     unsigned                has_GL_ARB_vertex_program : 1;
-    unsigned                integer_scaling : 1;
     GLuint                  gamma_program;
     GLuint                  gamma_ramp;
     struct wgl_framebuffer_surface_state last_framebuffer;
     struct wgl_context_share *share;
+    struct wgl_upscaler     upscaler;           /* fullscreen hack upscaler objects */
 };
 
 /* interface between opengl32 and win32u */
