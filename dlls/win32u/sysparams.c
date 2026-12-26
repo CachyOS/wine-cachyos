@@ -26,6 +26,7 @@
 
 #include <pthread.h>
 #include <assert.h>
+#include <string.h>
 
 #include "ntstatus.h"
 #define WIN32_NO_STATUS
@@ -1082,6 +1083,8 @@ struct device_manager_ctx
     /* for the virtual desktop settings */
     BOOL is_primary;
     DEVMODEW primary;
+    /* some displays were started at the fullscreen hack upscaler size */
+    BOOL upscaler_modes;
 };
 
 static void link_device( const char *instance, const char *class )
@@ -2330,94 +2333,129 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
     ctx->monitor_count++;
 }
 
-/* Return whether fsr should be used */
-BOOL fs_hack_is_fsr(BOOL *lite, float *sharpness, BOOL *fp16)
+BOOL enable_fullscreen_hack(void)
 {
-    static int is_fsr = -1;
-    static int is_fsr_lite = 0;
-    static int is_fsr_fp16 = 1;
-    static int strength = 2;
-    if (is_fsr < 0)
+    static int disable_fshack = -1;
+
+    if (disable_fshack == -1)
     {
-        const char *e = getenv("WINE_FULLSCREEN_FSR");
-        const char *v = getenv("WINE_FULLSCREEN_FSR_STRENGTH");
-        const char *h = getenv("WINE_FULLSCREEN_FSR_FP16");
-
-        is_fsr = e && strcmp(e, "0");
-        is_fsr_lite = e && !strcmp(e, "lite");
-        /* fp16 shaders are used when the device supports them, unless set to 0 */
-        is_fsr_fp16 = !h || strcmp(h, "0");
-        if (v) {
-            strength = atoi(v);
-        }
-        WARN("is_fsr: %s, is_lite = %s, is_fp16 = %s, sharpness: %2.4f\n",
-            is_fsr ? "TRUE" : "FALSE", is_fsr_lite ? "TRUE" : "FALSE", is_fsr_fp16 ? "TRUE" : "FALSE",
-            (float) strength / 10.0f);
+        const char *env = getenv( "WINE_DISABLE_FULLSCREEN_HACK" );
+        disable_fshack = env && atoi( env );
     }
-    if (lite) {
-        *lite = is_fsr_lite;
-    }
-    if (fp16) {
-        *fp16 = is_fsr_fp16;
-    }
-    if (sharpness) {
-        *sharpness = (float) strength / 10.0f;
-    }
-
-    return is_fsr;
+    return !disable_fshack;
 }
 
-static BOOL get_fsr_single_mode( UINT *mode )
+static struct fs_hack_upscaler_options upscaler_options =
 {
-    static int cached = -1;
-    const char *e;
-    if ( cached != -1 )
-    {
-        *mode = cached;
-        return TRUE;
-    }
+    .initialized = FALSE,
+    .type = FS_HACK_UPSCALER_BLIT,
+    .sharpness = 2,
+    .fp16 = TRUE,
+    .forced = FALSE,
+    .mode = -1,
+    .custom = FALSE,
+    .custom_size = { .cx = 0, .cy = 0 },
+};
 
-    if ( (e = getenv("WINE_FULLSCREEN_FSR_MODE")) )
-    {
-        /* If empty or zero don't apply a mode */
-        if (*e == '\0' || *e == '0')
-            return FALSE;
-        /* The 'mode' values should be in sync with the order in 'fsr_ratios' */
-        if ( !strcmp(e, "Ultra") || !strcmp(e, "ultra") )                   cached = 3;
-        else if ( !strcmp(e, "Quality") || !strcmp(e, "quality") )          cached = 2;
-        else if ( !strcmp(e, "Balanced") || !strcmp(e, "balanced") )        cached = 1;
-        else if ( !strcmp(e, "Performance") || !strcmp(e, "performance") )  cached = 0;
-        /* If the user mistyped the mode, return 'balanced' */
-        else cached = 1;
-        *mode = cached;
-        WARN("found single mode: %d\n", cached);
-        return TRUE;
-    }
-    return FALSE;
+/* WINE_FULLSCREEN_UPSCALER_* variables win over the older WINE_FULLSCREEN_FSR_* ones */
+static const char *get_upscaler_env( const char *name, const char *fsr_name )
+{
+    const char *e = getenv( name );
+    return e ? e : getenv( fsr_name );
 }
 
-static BOOL get_fsr_custom_mode( SIZE *size )
+/* a WIDTHxHEIGHT value sets a custom size */
+static BOOL set_upscaler_size( struct fs_hack_upscaler_options *options, const char *value )
 {
-    static LONG width = 0, height = 0;
-    const char *e;
-    if ( width && height )
+    static const UINT min_width = 320, min_height = 240;
+    UINT width, height;
+
+    if (sscanf( value, "%u%*[xX]%u", &width, &height ) != 2) return FALSE;
+    if (max( width, height ) < min_width || min( width, height ) < min_height)
     {
-        size->cx = width;
-        size->cy = height;
+        WARN( "custom size %ux%u is smaller than %ux%u, ignoring it\n", width, height, min_width, min_height );
         return TRUE;
     }
-    if ( (e = getenv("WINE_FULLSCREEN_FSR_CUSTOM_MODE")) )
+    options->custom = TRUE;
+    options->custom_size.cx = width;
+    options->custom_size.cy = height;
+    return TRUE;
+}
+
+/* the mode values index fsr_factors, an empty or 0 value sets no mode */
+static void set_upscaler_preset( struct fs_hack_upscaler_options *options, const char *value )
+{
+    if (!*value || *value == '0') return;
+    if (!strcasecmp( value, "ultra" )) options->mode = 3;
+    else if (!strcasecmp( value, "quality" )) options->mode = 2;
+    else if (!strcasecmp( value, "balanced" )) options->mode = 1;
+    else if (!strcasecmp( value, "performance" )) options->mode = 0;
+    /* if the user mistyped the mode, use balanced */
+    else options->mode = 1;
+}
+
+static void init_upscaler_options(void)
+{
+    static const char *names[] =
     {
-        const int n = sscanf(e, "%ux%u", &width, &height);
-        if ( n == 2 )
-        {
-            size->cx = width;
-            size->cy = height;
-            WARN("found custom size: %dx%d\n", size->cx, size->cy);
-            return TRUE;
-        }
+        [FS_HACK_UPSCALER_BLIT] = "blit",
+        [FS_HACK_UPSCALER_FSR] = "fsr",
+        [FS_HACK_UPSCALER_FSR_LITE] = "fsr-lite",
+    };
+    struct fs_hack_upscaler_options *options = &upscaler_options;
+    UINT i;
+    const char *e;
+
+    if (options->initialized) return;
+
+    if ( !enable_fullscreen_hack() ) goto upscaler_options_exit;
+
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER" )))
+    {
+        for (i = 0; i < ARRAY_SIZE(names); i++) if (!strcasecmp( e, names[i] )) break;
+        if (i < ARRAY_SIZE(names)) options->type = i;
+        else WARN( "unknown upscaler %s, using blit\n", debugstr_a(e) );
     }
-    return FALSE;
+    /* WINE_FULLSCREEN_FSR=lite selects fsr-lite, any other value but 0 selects fsr */
+    else if ((e = getenv( "WINE_FULLSCREEN_FSR" )) && strcmp( e, "0" ))
+        options->type = strcasecmp( e, "lite" ) ? FS_HACK_UPSCALER_FSR : FS_HACK_UPSCALER_FSR_LITE;
+    else goto upscaler_options_exit;
+
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_FORCED" ))) options->forced = !!strcmp( e, "0" );
+
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_SHARPNESS", "WINE_FULLSCREEN_FSR_STRENGTH" )))
+        options->sharpness = atoi( e );
+
+    /* half precision shaders are used when the device supports them, unless set to 0 */
+    if ((e = get_upscaler_env( "WINE_FULLSCREEN_UPSCALER_FP16", "WINE_FULLSCREEN_FSR_FP16" )))
+        options->fp16 = !!strcmp( e, "0" );
+
+    /* WINE_FULLSCREEN_UPSCALER_MODE takes a size or a mode, and wins over both older variables */
+    if ((e = getenv( "WINE_FULLSCREEN_UPSCALER_MODE" )))
+    {
+        if (!set_upscaler_size( options, e )) set_upscaler_preset( options, e );
+    }
+    else
+    {
+        if ((e = getenv( "WINE_FULLSCREEN_FSR_MODE" ))) set_upscaler_preset( options, e );
+        if ((e = getenv( "WINE_FULLSCREEN_FSR_CUSTOM_MODE" ))) set_upscaler_size( options, e );
+    }
+
+upscaler_options_exit:
+    WARN( "upscaler: %s, forced: %s, sharpness: %d, fp16: %s, mode: %d, custom size: %s\n",
+          names[options->type],
+          options->forced ? "TRUE" : "FALSE", options->sharpness,
+          options->fp16 ? "TRUE" : "FALSE", options->mode,
+          options->custom ? wine_dbg_sprintf( "%dx%d", (int)options->custom_size.cx, (int)options->custom_size.cy ) : "none" );
+
+    options->initialized = TRUE;
+}
+
+/* Return the fullscreen hack upscaler options, read once from the environment */
+const struct fs_hack_upscaler_options *fs_hack_get_upscaler_options(void)
+{
+    init_upscaler_options();
+    return &upscaler_options;
 }
 
 static float get_fsr_h_ratio(SIZE devmode)
@@ -2457,6 +2495,27 @@ static SIZE get_fsr_size(SIZE devmode, float factor)
     return fsr_size;
 }
 
+/* performance, balanced, quality and ultra modes */
+static const float fsr_factors[] = {2.0f, 1.7f, 1.5f, 1.3f};
+
+/* Size the upscaler renders at on a display of max_size, from the custom size or the mode option */
+static BOOL get_upscaler_size( SIZE max_size, SIZE *size )
+{
+    const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
+
+    if (options->custom)
+    {
+        size->cx = max( options->custom_size.cx, options->custom_size.cy );
+        size->cy = min( options->custom_size.cx, options->custom_size.cy );
+    }
+    else if (options->mode >= 0 && (UINT)options->mode < ARRAY_SIZE(fsr_factors))
+        *size = get_fsr_size( max_size, fsr_factors[options->mode] );
+    else return FALSE;
+
+    if (size->cx <= 0 || size->cy <= 0 || size->cx > max_size.cx || size->cy > max_size.cy) return FALSE;
+    return size->cx < max_size.cx || size->cy < max_size.cy;
+}
+
 static UINT add_screen_size( SIZE *sizes, UINT count, SIZE size )
 {
     UINT i = 0;
@@ -2490,6 +2549,18 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         { 640,  480},
         /* 16:9 */
         { 960,  540},
+        /* 16:10 */
+        { 768,  480},
+    };
+    static SIZE compat_sizes[] =
+    {
+        /* 4:3 */
+        { 800,  600},
+        {1024,  768},
+        /* 16:9 */
+        {1280,  720},
+        /* 16:10 */
+        {1280,  800},
     };
     static SIZE default_sizes[] =
     {
@@ -2529,34 +2600,21 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
 
     const char *env;
 
-    SIZE fsr_sizes[4] = {0};
-    SIZE fsr_custom_size = {0, 0};
-    UINT fsr_single_mode = 1;
-    const BOOL is_fsr = fs_hack_is_fsr(NULL, NULL, NULL);
-    const BOOL is_custom_mode = get_fsr_custom_mode( &fsr_custom_size );
-    const BOOL is_single_mode = get_fsr_single_mode( &fsr_single_mode );
+    const struct fs_hack_upscaler_options *options = fs_hack_get_upscaler_options();
+    const BOOL is_fsr = options->type != FS_HACK_UPSCALER_BLIT;
+    SIZE fsr_size, limit_size;
+    const BOOL is_limited = get_upscaler_size( max_size, &limit_size );
 
     count = 1 + ARRAY_SIZE(default_sizes) + ARRAY_SIZE(lowres_sizes) + modes_count;
-    count += ARRAY_SIZE(fsr_sizes);
+    count += ARRAY_SIZE(fsr_factors) + 1;
     if (!(sizes = malloc( count * sizeof(*sizes) ))) return NULL;
 
     count = add_screen_size( sizes, 0, max_size );
 
-    if ( is_fsr )
-    {
-        fsr_sizes[0] = get_fsr_size(max_size, 2.0f);   /* FSR Performance */
-        fsr_sizes[1] = get_fsr_size(max_size, 1.7f);   /* FSR Balanced */
-        fsr_sizes[2] = get_fsr_size(max_size, 1.5f);   /* FSR Quality */
-        fsr_sizes[3] = get_fsr_size(max_size, 1.3f);   /* FSR Ultra Quality */
-        if ( !is_custom_mode && is_single_mode ) fsr_custom_size = fsr_sizes[fsr_single_mode];
-    }
-
     for (i = 0; i < ARRAY_SIZE(default_sizes); i++)
     {
         if (default_sizes[i].cx > max_size.cx || default_sizes[i].cy > max_size.cy) continue;
-        /* Don't report modes larger than the requested FSR single mode or custom size */
-        if (fsr_custom_size.cx && default_sizes[i].cx > fsr_custom_size.cx) continue;
-        if (fsr_custom_size.cy && default_sizes[i].cy > fsr_custom_size.cy) continue;
+        if (is_limited && (default_sizes[i].cx > limit_size.cx || default_sizes[i].cy > limit_size.cy)) continue;
         count += add_screen_size( sizes, count, default_sizes[i] );
     }
 
@@ -2566,24 +2624,22 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         memcpy( sizes + count, lowres_sizes, ARRAY_SIZE(lowres_sizes) * sizeof(*sizes) );
         count += ARRAY_SIZE(lowres_sizes);
     }
-
-    if ( is_fsr )
+    for (i = 0; i < ARRAY_SIZE(compat_sizes); i++)
     {
-        if ( is_custom_mode || is_single_mode )
-        {
-            if ( enable_lowres || (fsr_custom_size.cx > 800 && fsr_custom_size.cy > 600) )
-                count += add_screen_size( sizes, count, fsr_custom_size );
-        }
-        else
-        {
-            for (i = 0; i < ARRAY_SIZE(fsr_sizes); i++)
-            {
-                if ( fsr_sizes[i].cx < 800 && !enable_lowres ) continue;;
-                if ( fsr_sizes[i].cy < 600 && !enable_lowres ) continue;;
-                count += add_screen_size( sizes, count, fsr_sizes[i] );
-            }
-        }
+        if (compat_sizes[i].cx > max_size.cx || compat_sizes[i].cy > max_size.cy) continue;
+        if ((compat_sizes[i].cx < 800 || compat_sizes[i].cy < 600) && !enable_lowres) continue;
+        count += add_screen_size( sizes, count, compat_sizes[i] );
     }
+
+    for (i = 0; is_fsr && !is_limited && i < ARRAY_SIZE(fsr_factors); i++)
+    {
+        fsr_size = get_fsr_size( max_size, fsr_factors[i] );
+        if ((fsr_size.cx < 800 || fsr_size.cy < 600) && !enable_lowres) continue;
+        count += add_screen_size( sizes, count, fsr_size );
+    }
+
+    if (is_limited && (enable_lowres || (limit_size.cx >= 800 && limit_size.cy >= 600)))
+        count += add_screen_size( sizes, count, limit_size );
 
     for (mode = modes; mode && modes_count; mode = NEXT_DEVMODEW(mode), modes_count--)
     {
@@ -2591,9 +2647,7 @@ static SIZE *get_screen_sizes( const DEVMODEW *maximum, const DEVMODEW *modes, U
         SIZE size = {.cx = max( width, height ), .cy = min( width, height )};
         if (!size.cx || (size.cx < 800 && !enable_lowres) || size.cx > max_size.cx) continue;
         if (!size.cy || (size.cy < 600 && !enable_lowres) || size.cy > max_size.cy) continue;
-        /* Don't report modes larger than the requested FSR single mode or custom size */
-        if (fsr_custom_size.cx && size.cx > fsr_custom_size.cx) continue;
-        if (fsr_custom_size.cy && size.cy > fsr_custom_size.cy) continue;
+        if (is_limited && (size.cx > limit_size.cx || size.cy > limit_size.cy)) continue;
         count += add_screen_size( sizes, count, size );
     }
 
@@ -2685,6 +2739,19 @@ static DEVMODEW *get_virtual_modes( const DEVMODEW *initial, const DEVMODEW *max
     return modes;
 }
 
+static BOOL get_upscaler_mode( const DEVMODEW *physical, DEVMODEW *mode )
+{
+    UINT width = devmode_get( physical, DM_PELSWIDTH ), height = devmode_get( physical, DM_PELSHEIGHT );
+    SIZE size, max_size = {.cx = max( width, height ), .cy = min( width, height )};
+
+    if (!get_upscaler_size( max_size, &size )) return FALSE;
+
+    *mode = *physical;
+    mode->dmPelsWidth = height > width ? size.cy : size.cx;
+    mode->dmPelsHeight = height > width ? size.cx : size.cy;
+    return TRUE;
+}
+
 static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEVMODEW *host_modes, void *param )
 {
     struct device_manager_ctx *ctx = param;
@@ -2736,11 +2803,21 @@ static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEV
     }
     else
     {
-        if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
-            virtual = physical;
+        BOOL first = !read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual );
+
+        if (first || is_detached_mode( &virtual )) virtual = physical;
 
         if ((virtual_modes = get_virtual_modes( current, &physical, host_modes, host_modes_count, &virtual_count )))
         {
+            /* start new displays at the upscaler size, so that every window is upscaled */
+            if (first && !is_virtual_desktop() && fs_hack_get_upscaler_options()->forced &&
+                get_upscaler_mode( &physical, &virtual ))
+            {
+                WARN( "Starting display %u at %s for the fullscreen hack upscaler\n", source->id,
+                      debugstr_devmodew( &virtual ) );
+                ctx->upscaler_modes = TRUE;
+            }
+
             modes_count = virtual_count;
             modes = virtual_modes;
             current = &virtual;
@@ -3366,6 +3443,50 @@ static UINT update_display_devices( struct device_manager_ctx *ctx )
     return status;
 }
 
+static void place_all_displays( DEVMODEW *displays, const WCHAR *primary_name );
+
+/* Place the displays next to each other as a display mode change does, for the upscaler sizes */
+static void place_upscaler_modes(void)
+{
+    WCHAR primary_name[CCHDEVICENAME] = {0};
+    DEVMODEW *displays, *mode;
+    struct source *source;
+
+    if (!(displays = calloc( list_count( &sources ) + 1, sizeof(*displays) )))
+    {
+        WARN( "Failed to place the displays started at the fullscreen hack upscaler size\n" );
+        return;
+    }
+
+    mode = displays;
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        char name[CCHDEVICENAME];
+
+        *mode = source->current;
+        mode->dmSize = sizeof(*mode);
+        mode->dmDriverExtra = 0;
+        snprintf( name, sizeof(name), "\\\\.\\DISPLAY%d", source->id + 1 );
+        asciiz_to_unicode( mode->dmDeviceName, name );
+        if (source->state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE) asciiz_to_unicode( primary_name, name );
+        mode = NEXT_DEVMODEW(mode);
+    }
+
+    place_all_displays( displays, primary_name );
+
+    mode = displays;
+    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
+    {
+        source->current.dmFields |= DM_POSITION;
+        source->current.dmPosition = mode->dmPosition;
+        if (!write_source_mode( source->key, ENUM_CURRENT_SETTINGS, &source->current ))
+            WARN( "Failed to write source %u current mode.\n", source->id );
+        mode = NEXT_DEVMODEW(mode);
+    }
+
+    free( displays );
+}
+
 static void commit_display_devices( struct device_manager_ctx *ctx )
 {
     struct gpu_info *gpu, *next;
@@ -3381,6 +3502,7 @@ static void commit_display_devices( struct device_manager_ctx *ctx )
         add_gpu( gpu->name, &gpu->pci_id, &gpu->uuid, ctx );
     }
 
+    if (ctx->upscaler_modes) place_upscaler_modes();
     set_winstation_monitors( TRUE );
 }
 
