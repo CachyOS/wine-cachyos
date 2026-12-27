@@ -405,6 +405,7 @@ static const KBDTABLES kbdus_tables =
 };
 
 static LONG clipping_cursor; /* clipping thread counter */
+static BOOL get_clip_cursor( RECT *rect, UINT dpi, MONITOR_DPI_TYPE type );
 
 BOOL grab_pointer = TRUE;
 BOOL grab_fullscreen = FALSE;
@@ -2793,7 +2794,20 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
     if (!ret || !is_fullscreen( &monitor_info, &window_rect )) return FALSE;
     if (is_captured_by_system()) return FALSE;
     if (NtGetTickCount() - thread_info->clipping_reset < 1000) return FALSE;
-    if (!reset && clipping_cursor && thread_info->clipping_cursor) return FALSE;  /* already clipping */
+    if (!reset && clipping_cursor)
+    {
+        RECT clip;
+
+        if (thread_info->clipping_cursor) return FALSE;
+
+        /* Wayland dispatches buttons on a different thread. Don't widen a
+         * stricter foreground clip on button-down. Compare bounds directly:
+         * games can lock to a single point with a zero-area rectangle. */
+        if (get_clip_cursor( &clip, 0, MDT_RAW_DPI ) && !EqualRect( &clip, &monitor_rect ) &&
+            clip.left >= monitor_rect.left && clip.top >= monitor_rect.top &&
+            clip.right <= monitor_rect.right && clip.bottom <= monitor_rect.bottom)
+            return FALSE;
+    }
 
     if (!grab_fullscreen)
     {
