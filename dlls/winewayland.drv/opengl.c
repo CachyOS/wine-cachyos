@@ -85,7 +85,7 @@ static BOOL wayland_opengl_surface_create(HWND hwnd, BOOL raw, int format, struc
 {
     EGLConfig config = egl_config_for_format(format);
     struct wayland_client_surface *client;
-    EGLint attribs[4], *attrib = attribs;
+    EGLint attribs[6], *attrib = attribs;
     struct opengl_drawable *previous;
     struct wayland_gl_drawable *gl;
     RECT rect;
@@ -104,6 +104,13 @@ static BOOL wayland_opengl_surface_create(HWND hwnd, BOOL raw, int format, struc
     {
         *attrib++ = EGL_PRESENT_OPAQUE_EXT;
         *attrib++ = EGL_TRUE;
+    }
+    if (!egl->has_EGL_EXT_swap_tearing_hint)
+        WARN("Missing EGL_EXT_swap_tearing_hint extension\n");
+    else
+    {
+        *attrib++ = EGL_SWAP_TEARING_HINT_EXT;
+        *attrib++ = EGL_SWAP_TEARING_HINT_VSYNC_EXT;
     }
     *attrib++ = EGL_NONE;
 
@@ -150,6 +157,12 @@ static void wayland_drawable_flush(struct opengl_drawable *base, UINT flags)
     /* Since context_flush is called from operations that may latch the native size,
      * perform any pending resizes before calling them. */
     if (flags & GL_FLUSH_UPDATED) wayland_gl_drawable_sync_size(gl);
+    if (egl->has_EGL_EXT_swap_tearing_hint && (flags & GL_FLUSH_INTERVAL))
+    {
+        funcs->p_eglSurfaceAttrib(egl->display, base->surface, EGL_SWAP_TEARING_HINT_EXT,
+                                  (base->interval <= 0) ? EGL_SWAP_TEARING_HINT_ASYNC_EXT :
+                                  EGL_SWAP_TEARING_HINT_VSYNC_EXT);
+    }
 }
 
 static void wayland_gl_frame_done(void *data, struct wl_callback *wl_callback, uint32_t callback_data)
