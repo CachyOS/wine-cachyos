@@ -257,6 +257,11 @@ typedef unsigned int GLhandleARB;
 #define EGL_DEPTH_ENCODING_NV                                         0x30E2
 #define EGL_DEPTH_SIZE                                                0x3025
 #define EGL_DEVICE_EXT                                                0x322C
+#define EGL_DEVICE_TYPE_CPU_EXT                                       0x3594
+#define EGL_DEVICE_TYPE_DISCRETE_GPU_EXT                              0x3593
+#define EGL_DEVICE_TYPE_EXT                                           0x3590
+#define EGL_DEVICE_TYPE_INTEGRATED_GPU_EXT                            0x3592
+#define EGL_DEVICE_TYPE_OTHER_EXT                                     0x3591
 #define EGL_DEVICE_UUID_EXT                                           0x335C
 #define EGL_DISPLAY_SCALING                                           10000
 #define EGL_DMA_BUF_PLANE0_FD_EXT                                     0x3272
@@ -567,6 +572,10 @@ typedef unsigned int GLhandleARB;
 #define EGL_SWAP_BEHAVIOR                                             0x3093
 #define EGL_SWAP_BEHAVIOR_PRESERVED_BIT                               0x0400
 #define EGL_SWAP_INTERVAL_EXT                                         0x322F
+#define EGL_SWAP_TEARING_HINT_ASYNC_EXT                               0x35A2
+#define EGL_SWAP_TEARING_HINT_DEFAULT_EXT                             0x35A3
+#define EGL_SWAP_TEARING_HINT_EXT                                     0x35A0
+#define EGL_SWAP_TEARING_HINT_VSYNC_EXT                               0x35A1
 #define EGL_SYNC_CLIENT_EXT                                           0x3364
 #define EGL_SYNC_CLIENT_SIGNAL_EXT                                    0x3365
 #define EGL_SYNC_CL_EVENT                                             0x30FE
