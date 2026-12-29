@@ -828,6 +828,7 @@ NTSTATUS WINAPI NtGdiDdDDIQueryAdapterInfo( D3DKMT_QUERYADAPTERINFO *desc )
         {
             if (!strcmp( prop[i].extensionName, "VK_EXT_shader_float8" )) fp8_support = TRUE;
             if (!strcmp( prop[i].extensionName, "VK_NV_cooperative_matrix2" )) wmma = TRUE;
+            if (!strcmp( prop[i].extensionName, "VK_EXT_cooperative_matrix_maintenance1" )) wmma = TRUE;
             if (!strcmp( prop[i].extensionName, "VK_KHR_fragment_shading_rate" )) rdna2 = TRUE;
         }
 
