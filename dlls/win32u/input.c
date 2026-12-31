@@ -2741,6 +2741,21 @@ static BOOL is_fullscreen( const MONITORINFO *info, const RECT *rect )
            rect->top <= info->rcMonitor.top && rect->bottom >= info->rcMonitor.bottom;
 }
 
+static BOOL get_clip_cursor( RECT *rect, UINT dpi, MONITOR_DPI_TYPE type )
+{
+    struct object_lock lock = OBJECT_LOCK_INIT;
+    const desktop_shm_t *desktop_shm;
+    NTSTATUS status;
+
+    if (!rect) return FALSE;
+
+    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
+        *rect = wine_server_get_rect( desktop_shm->cursor.clip );
+
+    if (!status && type == MDT_EFFECTIVE_DPI) *rect = map_rect_raw_to_virt( *rect, dpi );
+    return !status;
+}
+
 /***********************************************************************
  *      clip_fullscreen_window
  *
@@ -2750,7 +2765,7 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
 {
     struct user_thread_info *thread_info = get_user_thread_info();
     MONITORINFO monitor_info = {.cbSize = sizeof(MONITORINFO)};
-    RECT monitor_rect, window_rect, virtual_rect;
+    RECT monitor_rect, window_rect, virtual_rect, rect = {0};
     DWORD style;
     UINT ctx;
     BOOL ret;
@@ -2775,7 +2790,20 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
     if (!ret || !is_fullscreen( &monitor_info, &window_rect )) return FALSE;
     if (is_captured_by_system()) return FALSE;
     if (NtGetTickCount() - thread_info->clipping_reset < 1000) return FALSE;
-    if (!reset && clipping_cursor && thread_info->clipping_cursor) return FALSE;  /* already clipping */
+    if (!reset && clipping_cursor)
+    {
+        /* When the focus changes, reset = false and the clipping rect is
+         * updated in the user driver and in wineserver already (thread_info->clipping_cursor=1).
+         * Then, we will reach here on every mouse click or display mode change (note that display mode change will set FSCLIP).
+         */
+
+        if (thread_info->clipping_cursor) return FALSE;  /* already clipping */
+
+        /* we are clipping if the clip rectangle is smaller than the screen */
+        get_clip_cursor( &rect, 0, MDT_RAW_DPI );
+        intersect_rect( &rect, &rect, &virtual_rect );
+        if (!EqualRect( &rect, &virtual_rect )) return FALSE;  /* already clipping */
+    }
 
     if (!grab_fullscreen)
     {
@@ -2832,21 +2860,6 @@ BOOL WINAPI NtUserGetPointerInfoList( UINT32 id, POINTER_INPUT_TYPE type, UINT_P
            id, type, (long)unk0, (long)unk1, size, entry_count, pointer_count, pointer_info );
     RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
     return FALSE;
-}
-
-static BOOL get_clip_cursor( RECT *rect, UINT dpi, MONITOR_DPI_TYPE type )
-{
-    struct object_lock lock = OBJECT_LOCK_INIT;
-    const desktop_shm_t *desktop_shm;
-    NTSTATUS status;
-
-    if (!rect) return FALSE;
-
-    while ((status = get_shared_desktop( &lock, &desktop_shm )) == STATUS_PENDING)
-        *rect = wine_server_get_rect( desktop_shm->cursor.clip );
-
-    if (!status && type == MDT_EFFECTIVE_DPI) *rect = map_rect_raw_to_virt( *rect, dpi );
-    return !status;
 }
 
 BOOL process_wine_clipcursor( HWND hwnd, UINT flags, BOOL reset )
