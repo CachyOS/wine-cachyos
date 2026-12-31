@@ -703,7 +703,6 @@ static void test_formats(AUDCLNT_SHAREMODE mode, BOOL extensible)
                     ok(hr == expected, "Initialize(shared,  %s%lux%2ux%u, AUTOCONVERTPCM) returns %08lx\n",
                             format_chr, fmt.Format.nSamplesPerSec, fmt.Format.wBitsPerSample, fmt.Format.nChannels, hr);
                 } else {
-                    todo_wine_if(hr != E_INVALIDARG)
                     ok(hr == E_INVALIDARG, "Initialize(exclus.,  %s%lux%2ux%u, AUTOCONVERTPCM) returns %08lx\n",
                             format_chr, fmt.Format.nSamplesPerSec, fmt.Format.wBitsPerSample, fmt.Format.nChannels, hr);
                 }
@@ -1376,9 +1375,9 @@ static void test_clock(int share)
     ok(pad ? pos > last : pos >= last, "Position %u vs. last %u\n", (UINT)pos,(UINT)last);
     if (share && pad > 0 && winetest_debug>1)
         ok(pos*1000/freq <= slept*1.1, "Position %u too far after playing %ums\n", (UINT)pos, slept);
-    /* in exclusive mode, testbot's w7 machines yield pos > sum-pad */
-    if(/*share &&*/ winetest_debug>1)
-        ok(pos * pwfx->nSamplesPerSec == (sum-pad) * freq,
+    if (!share || winetest_debug>1)
+        ok(pos * pwfx->nSamplesPerSec == (sum-pad) * freq ||
+           broken(!share && pos * pwfx->nSamplesPerSec > (sum-pad) * freq) /* w7 */,
            "Position %u after stop vs. %u padding\n", (UINT)pos, pad);
     last = pos;
 
@@ -1625,6 +1624,394 @@ static void test_clock(int share)
     IAudioClock_Release(acl);
     IAudioRenderClient_Release(arc);
     IAudioClient_Release(ac);
+}
+
+static void test_exclusive_init(void)
+{
+    static const struct
+    {
+        DWORD flags;
+        REFERENCE_TIME duration, period;
+        HRESULT hr;
+    }
+    tests[] =
+    {
+        { AUDCLNT_STREAMFLAGS_LOOPBACK, 1000000, 100000, E_INVALIDARG },
+        { AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 1000000, 100000, E_INVALIDARG },
+        { AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 100000, E_INVALIDARG },
+        { 0x1, 1000000, 100000, AUDCLNT_E_INVALID_STREAM_FLAG },
+        { 0x800000, 1000000, 100000, AUDCLNT_E_INVALID_STREAM_FLAG },
+        { 0, 1000000, 1, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { 0, 1000000, 50000001, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, AUDCLNT_E_BUFFER_SIZE_ERROR },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 100000, 0, AUDCLNT_E_BUFFER_SIZE_ERROR },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 100000, AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 200000, 100000,
+          AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 100000, 200000,
+          AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 1, 1, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 50000001, 50000001, AUDCLNT_E_INVALID_DEVICE_PERIOD },
+        { 0, 0, 0, S_OK },
+        { AUDCLNT_STREAMFLAGS_RATEADJUST, 1000000, 100000, S_OK },
+        { 0, 10000000, 10000000, S_OK },
+        { 0, 50000000, 50000000, S_OK },
+    };
+    WAVEFORMATEXTENSIBLE fmtex = {{0}};
+    REFERENCE_TIME min_period;
+    WAVEFORMATEX *pwfx;
+    IAudioClient *ac;
+    unsigned int i;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+
+    hr = IAudioClient_GetDevicePeriod(ac, NULL, &min_period);
+    ok(hr == S_OK, "GetDevicePeriod failed: %08lx\n", hr);
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, min_period - 1,
+                                 pwfx, NULL);
+    ok(hr == AUDCLNT_E_INVALID_DEVICE_PERIOD, "Initialize returns %08lx\n", hr);
+    IAudioClient_Release(ac);
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("%u", i);
+        hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+        ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+        hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, tests[i].flags,
+                                     tests[i].duration, tests[i].period, pwfx, NULL);
+        ok(hr == (tests[i].hr == S_OK ? hexcl : tests[i].hr), "Initialize returns %08lx\n", hr);
+        IAudioClient_Release(ac);
+        winetest_pop_context();
+    }
+
+    fmtex.Format = *pwfx;
+    fmtex.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    fmtex.Format.cbSize = sizeof(fmtex) - sizeof(fmtex.Format);
+    fmtex.Samples.wValidBitsPerSample = 16;
+    fmtex.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_IsFormatSupported(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, &fmtex.Format, NULL);
+    ok(hr == hexcl, "IsFormatSupported with a zero channel mask returns %08lx\n", hr);
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 100000,
+                                 &fmtex.Format, NULL);
+    ok(hr == hexcl, "Initialize with a zero channel mask returns %08lx\n", hr);
+
+    fmtex.dwChannelMask = KSAUDIO_SPEAKER_STEREO;
+    fmtex.Format.nAvgBytesPerSec = 1;
+    hr = IAudioClient_IsFormatSupported(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, &fmtex.Format, NULL);
+    ok(hr == hexcl, "IsFormatSupported with a wrong byte rate returns %08lx\n", hr);
+    IAudioClient_Release(ac);
+
+    CoTaskMemFree(pwfx);
+}
+
+static IAudioClient *create_exclusive_event_client(HANDLE event, UINT32 *bufsize)
+{
+    REFERENCE_TIME period;
+    WAVEFORMATEX *pwfx;
+    IAudioClient *ac;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+    hr = IAudioClient_GetDevicePeriod(ac, &period, NULL);
+    ok(hr == S_OK, "GetDevicePeriod failed: %08lx\n", hr);
+
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            period, period, pwfx, NULL);
+    if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED)
+    {
+        hr = IAudioClient_GetBufferSize(ac, bufsize);
+        ok(hr == S_OK, "GetBufferSize failed: %08lx\n", hr);
+        period = (REFERENCE_TIME)(10000000.0 * *bufsize / pwfx->nSamplesPerSec + 0.5);
+        IAudioClient_Release(ac);
+        hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+        ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+        hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period, period, pwfx, NULL);
+    }
+    CoTaskMemFree(pwfx);
+    if (hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || hr == AUDCLNT_E_UNSUPPORTED_FORMAT ||
+        hr == AUDCLNT_E_DEVICE_IN_USE)
+    {
+        skip("No event driven exclusive stream: %08lx\n", hr);
+        IAudioClient_Release(ac);
+        return NULL;
+    }
+    ok(hr == S_OK, "Initialize failed: %08lx\n", hr);
+
+    hr = IAudioClient_GetBufferSize(ac, bufsize);
+    ok(hr == S_OK, "GetBufferSize failed: %08lx\n", hr);
+    hr = IAudioClient_Start(ac);
+    ok(hr == AUDCLNT_E_EVENTHANDLE_NOT_SET, "Start without an event returns %08lx\n", hr);
+    hr = IAudioClient_SetEventHandle(ac, event);
+    ok(hr == S_OK, "SetEventHandle failed: %08lx\n", hr);
+    hr = IAudioClient_SetEventHandle(ac, event);
+    ok(hr == S_OK, "Second SetEventHandle returns %08lx\n", hr);
+    return ac;
+}
+
+static void test_exclusive_event(void)
+{
+    UINT32 bufsize, pad, written = 0;
+    IAudioRenderClient *arc;
+    BYTE *data, *first;
+    IAudioClient *ac;
+    IAudioClock *acl;
+    UINT64 pos, last;
+    HANDLE event;
+    HRESULT hr;
+    DWORD r;
+    int i;
+
+    event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!(ac = create_exclusive_event_client(event, &bufsize)))
+    {
+        CloseHandle(event);
+        return;
+    }
+    hr = IAudioClient_GetService(ac, &IID_IAudioRenderClient, (void **)&arc);
+    ok(hr == S_OK, "GetService(IAudioRenderClient) failed: %08lx\n", hr);
+    hr = IAudioClient_GetService(ac, &IID_IAudioClock, (void **)&acl);
+    ok(hr == S_OK, "GetService(IAudioClock) failed: %08lx\n", hr);
+
+    data = (BYTE *)0xdeadbeef;
+    hr = IAudioRenderClient_GetBuffer(arc, 0, &data);
+    ok(hr == AUDCLNT_E_BUFFER_SIZE_ERROR, "GetBuffer(0) returns %08lx\n", hr);
+    ok(!data, "GetBuffer(0) returned %p\n", data);
+    data = (BYTE *)0xdeadbeef;
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize / 2, &data);
+    ok(hr == AUDCLNT_E_BUFFER_SIZE_ERROR, "GetBuffer(half) returns %08lx\n", hr);
+    ok(!data, "GetBuffer(half) returned %p\n", data);
+    data = (BYTE *)0xdeadbeef;
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize + 1, &data);
+    ok(hr == AUDCLNT_E_BUFFER_SIZE_ERROR, "GetBuffer(full + 1) returns %08lx\n", hr);
+    ok(!data, "GetBuffer(full + 1) returned %p\n", data);
+
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == AUDCLNT_E_OUT_OF_ORDER, "ReleaseBuffer without GetBuffer returns %08lx\n", hr);
+
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize, &first);
+    ok(hr == S_OK, "GetBuffer failed: %08lx\n", hr);
+    ok(first != NULL, "GetBuffer returned NULL\n");
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+    ok(hr == AUDCLNT_E_OUT_OF_ORDER, "Second GetBuffer returns %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize + 1, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == AUDCLNT_E_INVALID_SIZE, "ReleaseBuffer(full + 1) returns %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize / 2, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == AUDCLNT_E_BUFFER_SIZE_ERROR, "ReleaseBuffer(half) returns %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, 0, 0);
+    ok(hr == AUDCLNT_E_BUFFER_SIZE_ERROR, "ReleaseBuffer(0) returns %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == S_OK, "ReleaseBuffer failed: %08lx\n", hr);
+    written += bufsize;
+
+    hr = IAudioClient_GetCurrentPadding(ac, &pad);
+    ok(hr == S_OK, "GetCurrentPadding failed: %08lx\n", hr);
+    ok(pad == bufsize, "Expected padding %u, got %u\n", bufsize, pad);
+
+    /* A third fill is accepted and lost. */
+    for (i = 0; i < 2; i++)
+    {
+        hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+        ok(hr == S_OK, "GetBuffer %d failed: %08lx\n", i, hr);
+        hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+        ok(hr == S_OK, "ReleaseBuffer %d failed: %08lx\n", i, hr);
+        written += bufsize;
+    }
+
+    hr = IAudioClock_GetPosition(acl, &pos, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(!pos, "Position %u before Start\n", (UINT)pos);
+
+    hr = IAudioClient_Start(ac);
+    ok(hr == S_OK, "Start failed: %08lx\n", hr);
+    r = WaitForSingleObject(event, 1000);
+    ok(r == WAIT_OBJECT_0, "No event after Start: %lx\n", r);
+    hr = IAudioClient_Start(ac);
+    ok(hr == AUDCLNT_E_NOT_STOPPED, "Second Start returns %08lx\n", hr);
+
+    for (i = 0; i < 10; i++)
+    {
+        hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+        ok(hr == S_OK, "GetBuffer %d failed: %08lx\n", i, hr);
+        ok(data == first, "GetBuffer %d returned %p, expected %p\n", i, data, first);
+        hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+        ok(hr == S_OK, "ReleaseBuffer %d failed: %08lx\n", i, hr);
+        written += bufsize;
+        r = WaitForSingleObject(event, 1000);
+        ok(r == WAIT_OBJECT_0, "No event %d: %lx\n", i, r);
+    }
+
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+    ok(hr == S_OK, "GetBuffer failed: %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == S_OK, "ReleaseBuffer failed: %08lx\n", hr);
+    written += bufsize;
+    hr = IAudioClock_GetPosition(acl, &last, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    Sleep(4);
+    hr = IAudioClock_GetPosition(acl, &pos, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(pos > last, "Position still %u\n", (UINT)pos);
+
+    hr = IAudioClient_Reset(ac);
+    ok(hr == AUDCLNT_E_NOT_STOPPED, "Reset while running returns %08lx\n", hr);
+    hr = IAudioClient_Stop(ac);
+    ok(hr == S_OK, "Stop failed: %08lx\n", hr);
+    hr = IAudioClient_Stop(ac);
+    ok(hr == S_FALSE, "Second Stop returns %08lx\n", hr);
+    hr = IAudioClock_GetPosition(acl, &last, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(last && last <= written, "Position %u after %u frames\n", (UINT)last, written);
+    Sleep(50);
+    hr = IAudioClock_GetPosition(acl, &pos, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(pos == last, "Position moved from %u to %u while stopped\n", (UINT)last, (UINT)pos);
+
+    hr = IAudioClient_Reset(ac);
+    ok(hr == S_OK, "Reset failed: %08lx\n", hr);
+    hr = IAudioClock_GetPosition(acl, &pos, NULL);
+    ok(hr == S_OK, "GetPosition failed: %08lx\n", hr);
+    ok(!pos, "Position %u after Reset\n", (UINT)pos);
+
+    /* The second buffer is free, so the first event does not wait for a period. */
+    hr = IAudioRenderClient_GetBuffer(arc, bufsize, &data);
+    ok(hr == S_OK, "GetBuffer failed: %08lx\n", hr);
+    hr = IAudioRenderClient_ReleaseBuffer(arc, bufsize, AUDCLNT_BUFFERFLAGS_SILENT);
+    ok(hr == S_OK, "ReleaseBuffer failed: %08lx\n", hr);
+    ResetEvent(event);
+    hr = IAudioClient_Start(ac);
+    ok(hr == S_OK, "Start failed: %08lx\n", hr);
+    r = WaitForSingleObject(event, 0);
+    ok(r == WAIT_OBJECT_0, "No event right after Start: %lx\n", r);
+
+    /* No Stop: releasing a playing stream must work. */
+    IAudioClock_Release(acl);
+    IAudioRenderClient_Release(arc);
+    IAudioClient_Release(ac);
+    CloseHandle(event);
+}
+
+static HRESULT init_exclusive(IAudioClient **ac, REFERENCE_TIME period)
+{
+    WAVEFORMATEX *pwfx;
+    HRESULT hr;
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    hr = IAudioClient_GetMixFormat(*ac, &pwfx);
+    ok(hr == S_OK, "GetMixFormat failed: %08lx\n", hr);
+    pwfx->wFormatTag = WAVE_FORMAT_PCM;
+    pwfx->nChannels = 2;
+    pwfx->wBitsPerSample = 16;
+    pwfx->nBlockAlign = 4;
+    pwfx->nAvgBytesPerSec = pwfx->nSamplesPerSec * pwfx->nBlockAlign;
+    pwfx->cbSize = 0;
+    hr = IAudioClient_Initialize(*ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, period, pwfx, NULL);
+    CoTaskMemFree(pwfx);
+    return hr;
+}
+
+static void test_exclusive_second_client(void)
+{
+    IAudioClient *ac, *ac2;
+    STARTUPINFOA si = { sizeof(si) };
+    char cmdline[MAX_PATH], **argv;
+    PROCESS_INFORMATION pi;
+    WAVEFORMATEX fmt;
+    HANDLE ready;
+    HRESULT hr;
+    DWORD r;
+    int i;
+
+    if (init_exclusive(&ac, 0) != S_OK)
+    {
+        skip("Exclusive mode is not available\n");
+        IAudioClient_Release(ac);
+        return;
+    }
+
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second exclusive client returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    hr = init_exclusive(&ac2, 1);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Second client with a bad period returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+
+    hr = IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)&ac);
+    ok(hr == S_OK, "Activation failed with %08lx\n", hr);
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = 2;
+    fmt.nSamplesPerSec = 1000000;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = 4;
+    fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
+    fmt.cbSize = 0;
+    hr = IAudioClient_Initialize(ac, AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 0, &fmt, NULL);
+    ok(hr == AUDCLNT_E_UNSUPPORTED_FORMAT, "Initialize at 1 MHz returns %08lx\n", hr);
+    hr = init_exclusive(&ac2, 0);
+    ok(hr == S_OK, "Initialize after a failed one returns %08lx\n", hr);
+    IAudioClient_Release(ac2);
+    IAudioClient_Release(ac);
+
+    ready = CreateEventA(NULL, TRUE, FALSE, "winetest_mmdevapi_exclusive");
+    winetest_get_mainargs(&argv);
+    sprintf(cmdline, "\"%s\" render exclusive", argv[0]);
+    ok(CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi),
+       "CreateProcess failed: %lu\n", GetLastError());
+    r = WaitForSingleObject(ready, 10000);
+    ok(r == WAIT_OBJECT_0, "The child did not start: %lx\n", r);
+    hr = init_exclusive(&ac, 0);
+    ok(hr == AUDCLNT_E_DEVICE_IN_USE, "Client next to another process returns %08lx\n", hr);
+    IAudioClient_Release(ac);
+
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(ready);
+    for (i = 0; i < 100; i++)
+    {
+        hr = init_exclusive(&ac, 0);
+        IAudioClient_Release(ac);
+        if (hr != AUDCLNT_E_DEVICE_IN_USE) break;
+        Sleep(10);
+    }
+    ok(hr == S_OK, "Initialize after the owner was killed returns %08lx\n", hr);
+}
+
+static void exclusive_child(void)
+{
+    HANDLE ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, "winetest_mmdevapi_exclusive");
+    IAudioClient *ac;
+    HRESULT hr;
+
+    hr = init_exclusive(&ac, 0);
+    ok(hr == S_OK, "Initialize in the child returns %08lx\n", hr);
+    SetEvent(ready);
+    Sleep(20000); /* until the parent terminates this process */
 }
 
 static void test_session(void)
@@ -2878,6 +3265,7 @@ START_TEST(render)
 {
     HRESULT hr;
     DWORD mode;
+    char **argv;
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void**)&mme);
@@ -2898,6 +3286,13 @@ START_TEST(render)
         goto cleanup;
     }
 
+    if (winetest_get_mainargs(&argv) >= 3 && !strcmp(argv[2], "exclusive"))
+    {
+        exclusive_child();
+        IMMDevice_Release(dev);
+        goto cleanup;
+    }
+
     test_audioclient();
     test_invalid_sample_rate();
     test_references();
@@ -2911,6 +3306,9 @@ START_TEST(render)
     test_padding();
     test_clock(1);
     test_clock(0);
+    test_exclusive_init();
+    test_exclusive_event();
+    test_exclusive_second_client();
     test_session();
     test_streamvolume();
     test_channelvolume();

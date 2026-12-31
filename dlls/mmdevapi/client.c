@@ -131,8 +131,7 @@ static HRESULT get_periods(struct audio_client *client,
 
 static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_def_period,
                              REFERENCE_TIME *duration, REFERENCE_TIME *period,
-                             const AUDCLNT_SHAREMODE mode, const DWORD flags,
-                             const WAVEFORMATEX *fmt)
+                             const AUDCLNT_SHAREMODE mode, const DWORD flags)
 {
     REFERENCE_TIME def_period, min_period;
     HRESULT hr;
@@ -152,27 +151,20 @@ static HRESULT adjust_timing(struct audio_client *client, const BOOLEAN force_de
         if (*duration < 3 * *period)
             *duration = 3 * *period;
     } else {
-        const WAVEFORMATEXTENSIBLE *fmtex = (WAVEFORMATEXTENSIBLE *)fmt;
-        if (fmtex->Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
-           (fmtex->dwChannelMask == 0 || fmtex->dwChannelMask & SPEAKER_RESERVED))
-            return AUDCLNT_E_UNSUPPORTED_FORMAT;
-        else {
-            if (*period == 0)
-                *period = def_period;
-            if (*period < min_period || *period > 5000000)
-                return AUDCLNT_E_INVALID_DEVICE_PERIOD;
-            else if (*duration > 20000000) /* The smaller the period, the lower this limit. */
+        if (*period == 0) {
+            if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)
                 return AUDCLNT_E_BUFFER_SIZE_ERROR;
-            else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
-                if (*duration != *period)
-                    return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
-
-                FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
-
-                return AUDCLNT_E_DEVICE_IN_USE;
-            } else if (*duration < 8 * *period)
-                *duration = 8 * *period; /* May grow above 2s. */
+            *period = def_period;
         }
+        if (*period < min_period || *period > 50000000)
+            return AUDCLNT_E_INVALID_DEVICE_PERIOD;
+        else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
+            if (*duration != *period)
+                return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
+        } else if (*duration > max(*period, 20000000)) /* Windows allows less for small periods. */
+            return AUDCLNT_E_BUFFER_SIZE_ERROR;
+        else if (*duration < 8 * *period)
+            *duration = 8 * *period; /* May grow above 2s. */
     }
 
     TRACE("Adjusted duration %lu and period %lu\n", (ULONG)*duration, (ULONG)*period);
@@ -222,6 +214,41 @@ static HRESULT stream_release(stream_handle stream)
     wine_unix_call(release_stream, &params);
 
     return params.result;
+}
+
+/* The server drops the claim when its owner dies.  Win32 names cannot reach this directory. */
+static HRESULT claim_endpoint(struct audio_client *client)
+{
+    OBJECT_ATTRIBUTES attr;
+    UNICODE_STRING str;
+    WCHAR name[128], *id;
+    NTSTATUS status;
+    HRESULT hr;
+
+    if (FAILED(hr = IMMDevice_GetId(client->parent, &id)))
+        return hr;
+    swprintf(name, ARRAY_SIZE(name), L"\\KernelObjects\\__wine_mmdevapi_exclusive_%s", id);
+    CoTaskMemFree(id);
+
+    RtlInitUnicodeString(&str, name);
+    InitializeObjectAttributes(&attr, &str, 0, NULL, NULL);
+    status = NtCreateEvent(&client->endpoint_claim, SYNCHRONIZE, &attr, NotificationEvent, FALSE);
+    if (status == STATUS_OBJECT_NAME_COLLISION) {
+        /* An app may open the new stream before it releases the one that lost its device. */
+        unclaim_disconnected_clients();
+        status = NtCreateEvent(&client->endpoint_claim, SYNCHRONIZE, &attr, NotificationEvent,
+                               FALSE);
+    }
+    if (status == STATUS_OBJECT_NAME_COLLISION)
+        return AUDCLNT_E_DEVICE_IN_USE;
+    return status ? HRESULT_FROM_NT(status) : S_OK;
+}
+
+void unclaim_endpoint(struct audio_client *client)
+{
+    if (client->endpoint_claim)
+        NtClose(client->endpoint_claim);
+    client->endpoint_claim = NULL;
 }
 
 static BOOL query_productname(void *data, LANGANDCODEPAGE *lang, LPVOID *buffer, UINT *len)
@@ -360,11 +387,11 @@ static HRESULT validate_wfx(const WAVEFORMATEX *fmt, AUDCLNT_SHAREMODE share_mod
                 fmt->cbSize != sizeof(WAVEFORMATEXTENSIBLE)) ||
                 fmt->nBlockAlign != fmt->wBitsPerSample / 8 * fmt->nChannels ||
                 fmtx->Samples.wValidBitsPerSample > fmt->wBitsPerSample ||
-                fmt->nAvgBytesPerSec != fmt->nBlockAlign * fmt->nSamplesPerSec) {
+                (!exclusive && fmt->nAvgBytesPerSec != fmt->nBlockAlign * fmt->nSamplesPerSec)) {
                 ret = E_INVALIDARG;
             }
 
-            if (exclusive) {
+            if (exclusive && fmtx->dwChannelMask) {
                 UINT32 mask = 0, i, channels = 0;
 
                 if (!(fmtx->dwChannelMask & (SPEAKER_ALL | SPEAKER_RESERVED))) {
@@ -479,6 +506,13 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
                   AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
                   AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM)) {
         FIXME("Unknown flags: %08lx\n", flags);
+        return mode == AUDCLNT_SHAREMODE_EXCLUSIVE ? AUDCLNT_E_INVALID_STREAM_FLAG : E_INVALIDARG;
+    }
+    if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+        (flags & (AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY |
+                  AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM))) {
+        if ((flags & AUDCLNT_STREAMFLAGS_LOOPBACK) && client->dataflow != eRender)
+            return AUDCLNT_E_WRONG_ENDPOINT_TYPE;
         return E_INVALIDARG;
     }
     if (flags & AUDCLNT_STREAMFLAGS_CROSSPROCESS)
@@ -532,7 +566,13 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
         client->dataflow = eCapture;
     }
 
-    if (FAILED(params.result = adjust_timing(client, force_def_period, &duration, &period, mode, flags, fmt))) {
+    if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE && FAILED(hr = claim_endpoint(client))) {
+        sessions_unlock();
+        return hr;
+    }
+
+    if (FAILED(params.result = adjust_timing(client, force_def_period, &duration, &period, mode, flags))) {
+        unclaim_endpoint(client);
         sessions_unlock();
         return params.result;
     }
@@ -554,6 +594,7 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
     free(name);
 
     if (FAILED(params.result)) {
+        unclaim_endpoint(client);
         sessions_unlock();
         return params.result;
     }
@@ -571,6 +612,7 @@ static HRESULT stream_init(struct audio_client *client, const BOOLEAN force_def_
 exit:
     if (FAILED(params.result)) {
         stream_release(stream);
+        unclaim_endpoint(client);
         free(client->vols);
         client->vols = NULL;
     } else {
@@ -759,6 +801,7 @@ static ULONG WINAPI client_Release(IAudioClient3 *iface)
 
         if (This->stream)
             stream_release(This->stream);
+        unclaim_endpoint(This);
 
         free(This->device_name);
         free(This);

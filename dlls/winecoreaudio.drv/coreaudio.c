@@ -724,6 +724,13 @@ static NTSTATUS unix_create_stream(void *args)
 
     params->result = S_OK;
 
+    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+        (params->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)) {
+        FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
+        params->result = AUDCLNT_E_DEVICE_IN_USE;
+        return STATUS_SUCCESS;
+    }
+
     if (!(stream = calloc(1, sizeof(*stream)))) {
         params->result = E_OUTOFMEMORY;
         return STATUS_SUCCESS;

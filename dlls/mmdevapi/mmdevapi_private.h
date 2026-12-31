@@ -75,6 +75,7 @@ struct audio_client {
     float *vols;
     UINT32 channel_count;
     stream_handle stream;
+    HANDLE endpoint_claim;
     AUDIO_STREAM_CATEGORY category;
 
     struct audio_session *session;
@@ -135,3 +136,5 @@ extern const WCHAR drv_keyW[];
 
 extern HRESULT get_audio_sessions(IMMDevice *device, GUID **ret, int *ret_count);
 extern void notify_session_disconnects(void);
+extern void unclaim_disconnected_clients(void);
+extern void unclaim_endpoint(struct audio_client *client);

@@ -525,7 +525,7 @@ static HRESULT setup_oss_device(AUDCLNT_SHAREMODE share, int fd, const WAVEFORMA
 
     if(share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
             fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE){
-        if(fmtex->dwChannelMask == 0 || fmtex->dwChannelMask & SPEAKER_RESERVED)
+        if(fmtex->dwChannelMask & SPEAKER_RESERVED)
             ret = S_FALSE;
     }
 
@@ -542,6 +542,13 @@ static NTSTATUS oss_create_stream(void *args)
     SIZE_T size;
 
     params->result = S_OK;
+
+    if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
+       (params->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK)){
+        FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
+        params->result = AUDCLNT_E_DEVICE_IN_USE;
+        return STATUS_SUCCESS;
+    }
 
     stream = calloc(1, sizeof(*stream));
     if(!stream){
