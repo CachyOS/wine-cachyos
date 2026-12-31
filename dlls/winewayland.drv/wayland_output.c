@@ -722,18 +722,15 @@ struct wayland_output *wayland_output_for_rect(const RECT *window_rect)
     wl_array_for_each(output, &process_wayland.output_array)
     {
         struct wayland_output_state *current = &(*output)->current;
+        struct wayland_output_mode *mode;
         RECT rect;
 
-        if (!current->current_mode) continue;
+        if (!(mode = current->current_mode)) continue;
 
-        SetRect(&rect, 0, 0,
-                current->current_mode->width,
-                current->current_mode->height);
+        SetRect(&rect, 0, 0, mode->width, mode->height);
         OffsetRect(&rect, current->physical_x, current->physical_y);
 
-        TRACE("output %s: %s\n",
-              debugstr_a(current->name),
-              wine_dbgstr_rect(&rect));
+        TRACE("output %s: %s\n", debugstr_a(current->name), wine_dbgstr_rect(&rect));
 
         if (NtUserMonitorFromRect(&rect, 0) == target)
         {

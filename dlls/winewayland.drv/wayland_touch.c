@@ -175,7 +175,7 @@ static void touch_handle_motion(void *private, struct wl_touch *wl_touch,
     point->xy = map_point_vscreen(touch_x, touch_y);
     wayland_win_data_release(data);
 
-    if (old_xy != point->xy) return;
+    if (old_xy == point->xy) return;
 
     TRACE("hwnd=%p pos=(%lf,%lf)\n", point->focused_hwnd, touch_x, touch_y);
 

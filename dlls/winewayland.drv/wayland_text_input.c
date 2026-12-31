@@ -299,7 +299,7 @@ void WAYLAND_EnableIMEContext(HWND hwnd, BOOL enabled)
     struct wayland_win_data *data;
     HWND toplevel = NtUserGetAncestor(hwnd, GA_ROOT);
 
-    TRACE("hwnd=%p enabled=%u\n", hwnd, enabled);
+    TRACE("hwnd=%p toplevel=%p enabled=%u\n", hwnd, toplevel, enabled);
 
     pthread_mutex_lock(&text_input->mutex);
 
@@ -309,7 +309,7 @@ void WAYLAND_EnableIMEContext(HWND hwnd, BOOL enabled)
     if (enabled) data->ime_ref++;
     else data->ime_ref--;
 
-    TRACE("toplevel=%p ref=%d\n", toplevel, data->ime_ref);
+    TRACE("ref=%d\n", data->ime_ref);
 
     if (data->ime_ref > 0) wayland_text_input_enable(text_input);
     else wayland_text_input_disable(text_input);
