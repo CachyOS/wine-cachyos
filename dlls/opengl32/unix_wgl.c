@@ -1378,18 +1378,6 @@ static BOOL initialize_vk_device( TEB *teb, struct context *ctx )
     return FALSE;
 }
 
-static BOOL fs_hack_is_integer(void)
-{
-    static int is_int = -1;
-    if (is_int < 0)
-    {
-        const char *e = getenv( "WINE_FULLSCREEN_INTEGER_SCALING" );
-        is_int = e && strcmp( e, "0" );
-    }
-    TRACE( "is_interger_scaling: %s\n", is_int ? "TRUE" : "FALSE" );
-    return is_int;
-}
-
 static const char *fs_hack_gamma_vertex_shader_src =
 "#version 330\n"
 "\n"
@@ -1693,7 +1681,6 @@ static void make_context_current( TEB *teb, const struct opengl_funcs *funcs, HD
     ctx->base.has_GL_ATI_fragment_shader = !ctx->base.is_core && is_extension_supported( ctx, "GL_ATI_fragment_shader" );
     ctx->base.has_GL_ARB_fragment_program = !ctx->base.is_core && is_extension_supported( ctx, "GL_ARB_fragment_program" );
     ctx->base.has_GL_ARB_vertex_program = !ctx->base.is_core && is_extension_supported( ctx, "GL_ARB_vertex_program" );
-    ctx->base.integer_scaling = fs_hack_is_integer();
     if (!ctx->base.gamma_program) fs_hack_setup_gamma_shader( &ctx->base, funcs );
     /* Drawable's FBO could've changed in driver. */
     pop_default_fbo( teb );

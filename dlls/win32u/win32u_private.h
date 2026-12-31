@@ -213,6 +213,8 @@ enum fs_hack_upscaler_type
     FS_HACK_UPSCALER_BLIT,
     FS_HACK_UPSCALER_FSR,
     FS_HACK_UPSCALER_FSR_LITE,
+    FS_HACK_UPSCALER_NIS,
+    FS_HACK_UPSCALER_SGSR,
 };
 
 struct fs_hack_upscaler_options
@@ -221,6 +223,8 @@ struct fs_hack_upscaler_options
     enum fs_hack_upscaler_type type;
     int sharpness;      /* 0 to 20, 0 is the sharpest */
     BOOL fp16;          /* use the half precision shaders when the device supports them */
+    BOOL nearest;       /* blit without filtering */
+    BOOL integer;       /* scale the emulated display modes by whole multiples */
     BOOL forced;        /* start the displays at the upscaler size */
     int mode;           /* index of the mode size to report, -1 for none */
     BOOL custom;        /* report custom_size as a mode */
