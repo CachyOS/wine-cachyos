@@ -2914,7 +2914,6 @@ BOOL WINAPI NtUserClipCursor( const RECT *rect )
 
     if (rect)
     {
-        HWND foreground = NtUserGetForegroundWindow();
         MONITORINFO info = monitor_info_from_window( foreground, MONITOR_DEFAULTTONEAREST );
 
         if (IsRectEmpty( rect ) && get_present_rect( foreground, &new_rect, dpi ))
