@@ -2570,6 +2570,9 @@ static NTSTATUS map_file_into_view( struct file_view *view, int fd, size_t start
     size_t map_size, host_size;
     int prot = PROT_READ | PROT_WRITE;
     unsigned int flags = MAP_FIXED;
+#ifdef MAP_NORESERVE
+    flags |= MAP_NORESERVE;
+#endif
 
     assert( start < view->size );
     assert( start + size <= view->size );
