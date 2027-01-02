@@ -432,6 +432,7 @@ struct wayland_surface
     /* TODO: We can remove this once FSHack is implemented in opengl and vulkan upstream for all drivers.
      * The opengl implementation is already merged. Then we would only need to ensure contents via expose. */
     enum wayland_surface_ensure_type ensured_contents;
+    BOOL ensured_fullscreen;
     struct wayland_window_config window, comitted;
     int content_width, content_height;
     HCURSOR hcursor;
