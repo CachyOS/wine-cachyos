@@ -30,6 +30,7 @@
 #include "winuser.h"
 #include "winternl.h"
 #include "ddk/d3dkmthk.h"
+#include "ntgdi.h"
 
 #include "wine/test.h"
 #include "wine/wgl.h"
@@ -2396,6 +2397,117 @@ static void test_opengl3(HDC hdc)
     }
 }
 
+static unsigned int count_regions(void)
+{
+    GDI_SHARED_MEMORY *shared;
+    unsigned int i, count = 0;
+
+#ifndef _WIN64
+    if (NtCurrentTeb()->GdiBatchCount)
+    {
+        TEB64 *teb64 = (TEB64 *)(UINT_PTR)NtCurrentTeb()->GdiBatchCount;
+        PEB64 *peb64 = (PEB64 *)(UINT_PTR)teb64->Peb;
+        shared = (GDI_SHARED_MEMORY *)(UINT_PTR)peb64->GdiSharedHandleTable;
+    }
+    else
+#endif
+        shared = (GDI_SHARED_MEMORY *)NtCurrentTeb()->Peb->GdiSharedHandleTable;
+
+    for (i = 0; i < GDI_MAX_HANDLE_COUNT; i++)
+        if (shared->Handles[i].Type == (NTGDI_OBJ_REGION >> NTGDI_HANDLE_TYPE_SHIFT)) count++;
+    return count;
+}
+
+static void test_present_region_leak(void)
+{
+    static const PIXELFORMATDESCRIPTOR pfd =
+    {
+        .nSize = sizeof(pfd), .nVersion = 1,
+        .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
+        .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32,
+    };
+    static const char * const names[] =
+    {
+        "shown, no child", "minimized, no child", "shown, with child", "minimized, with child"
+    };
+    unsigned int before, after, i, j;
+    HWND window, child = NULL;
+    HGLRC context = NULL;
+    int format;
+    BOOL ret;
+    HDC dc;
+
+    /* GetGuiResources() is not implemented in Wine. Its GDI table is process-local. */
+    if (!winetest_platform_is_wine)
+    {
+        win_skip("Wine GDI handle table required.\n");
+        return;
+    }
+
+    window = CreateWindowA("static", "opengl32 region test", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                           100, 100, 640, 480, NULL, NULL, NULL, NULL);
+    ok(!!window, "Failed to create window, error %lu.\n", GetLastError());
+    if (!window) return;
+    dc = GetDC(window);
+    ok(!!dc, "Failed to get DC, error %lu.\n", GetLastError());
+    if (!dc) goto done;
+    format = ChoosePixelFormat(dc, &pfd);
+    if (!format || !SetPixelFormat(dc, format, &pfd) || !(context = wglCreateContext(dc)) ||
+        !wglMakeCurrent(dc, context))
+    {
+        win_skip("Could not set up an OpenGL context, error %lu.\n", GetLastError());
+        goto done;
+    }
+
+    for (i = 0; i < ARRAY_SIZE(names); i++)
+    {
+        if (i == 2)
+        {
+            ShowWindow(window, SW_RESTORE);
+            child = CreateWindowA("edit", "", WS_CHILD | WS_VISIBLE, 10, 5000, 100, 20,
+                                  window, NULL, NULL, NULL);
+            ok(!!child, "Failed to create child, error %lu.\n", GetLastError());
+            if (!child) break;
+        }
+        else if (i & 1) ShowWindow(window, SW_MINIMIZE);
+        flush_events();
+        if ((i & 1) && !IsIconic(window))
+        {
+            skip("Could not minimize the window.\n");
+            continue;
+        }
+
+        /* Warm up the presentation path before measuring the live region count. */
+        for (j = 0; j < 5; j++)
+        {
+            glClear(GL_COLOR_BUFFER_BIT);
+            ret = SwapBuffers(dc);
+            ok(ret, "%s: SwapBuffers failed, error %lu.\n", names[i], GetLastError());
+            if (!ret) goto done;
+        }
+        before = count_regions();
+        for (j = 0; j < 200; j++)
+        {
+            glClear(GL_COLOR_BUFFER_BIT);
+            if (!(ret = SwapBuffers(dc))) break;
+        }
+        after = count_regions();
+        ok(ret, "%s: SwapBuffers failed at %u, error %lu.\n", names[i], j, GetLastError());
+        /* Allow a few regions for asynchronous window activity, but not a leak on every present. */
+        ok(after <= before + 8, "%s: region count grew from %u to %u after %u swaps.\n",
+           names[i], before, after, j);
+    }
+
+done:
+    if (context)
+    {
+        wglMakeCurrent(NULL, NULL);
+        wglDeleteContext(context);
+    }
+    if (dc) ReleaseDC(window, dc);
+    DestroyWindow(window);
+}
+
 static void test_minimized(void)
 {
     PIXELFORMATDESCRIPTOR pf_desc =
@@ -3820,6 +3932,7 @@ START_TEST(opengl)
         test_16bit_bitmap_rendering();
         test_d3dkmt_rendering();
         test_minimized();
+        test_present_region_leak();
         test_window_dc();
         test_message_window();
         test_dc(hwnd, hdc);
